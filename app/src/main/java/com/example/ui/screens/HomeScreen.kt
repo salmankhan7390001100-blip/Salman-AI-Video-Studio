@@ -366,6 +366,11 @@ private fun ProjectCard(
     onDuplicate: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val importedImageUri = remember(project.mediaAssets) {
+        project.mediaAssets.firstOrNull {
+            it.kind == com.example.model.MediaKind.IMAGE && it.uriString.isNotBlank()
+        }?.uriString
+    }
     val thumbRes = if (project.mediaAssets.any { it.drawableResName == "img_demo_scene_city_1798193459255" }) {
         R.drawable.img_demo_scene_city_1798193459255
     } else R.drawable.img_demo_scene_studio_1798193459375
@@ -390,7 +395,7 @@ private fun ProjectCard(
                 .background(StudioSurface)
         ) {
             AsyncImage(
-                model = thumbRes,
+                model = importedImageUri?.let { android.net.Uri.parse(it) } ?: thumbRes,
                 contentDescription = project.name,
                 placeholder = previewPainter,
                 error = previewPainter,

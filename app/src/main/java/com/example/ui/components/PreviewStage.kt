@@ -106,6 +106,61 @@ fun PreviewStage(
     val activeTextClips = project.clips
         .filter { it.kind == TrackKind.TEXT && it.trackId in visibleTrackIds && it.text != null && playheadSec >= it.startTime && playheadSec < it.endTime }
 
+    // Real MediaPlayer playback for imported audio track clips
+    val unmutedAudioTrackIds = remember(project.tracks) {
+        project.tracks.filter { it.kind == TrackKind.AUDIO && !it.muted }.map { it.id }.toSet()
+    }
+    val activeAudioClip = project.clips.firstOrNull {
+        it.kind == TrackKind.AUDIO &&
+            it.trackId in unmutedAudioTrackIds &&
+            !it.muted &&
+            playheadSec >= it.startTime &&
+            playheadSec < it.endTime
+    }
+    val activeAudioAsset = remember(activeAudioClip?.assetId, project.mediaAssets) {
+        project.mediaAssets.firstOrNull { it.id == activeAudioClip?.assetId && it.uriString.isNotBlank() }
+    }
+    val audioContext = LocalContext.current
+    val mediaPlayerRef = androidx.compose.runtime.remember {
+        androidx.compose.runtime.mutableStateOf<Pair<String, android.media.MediaPlayer>?>(null)
+    }
+    androidx.compose.runtime.DisposableEffect(activeAudioAsset?.uriString) {
+        val uriStr = activeAudioAsset?.uriString
+        if (!uriStr.isNullOrBlank()) {
+            val player = runCatching {
+                android.media.MediaPlayer().apply {
+                    setDataSource(audioContext, Uri.parse(uriStr))
+                    prepare()
+                }
+            }.getOrNull()
+            if (player != null) {
+                mediaPlayerRef.value = uriStr to player
+            }
+        }
+        onDispose {
+            mediaPlayerRef.value?.second?.let { mp ->
+                runCatching { if (mp.isPlaying) mp.stop() }
+                runCatching { mp.release() }
+            }
+            mediaPlayerRef.value = null
+        }
+    }
+    androidx.compose.runtime.LaunchedEffect(isPlaying, activeAudioClip?.id, (playheadSec * 2f).roundToInt(), activeAudioClip?.volume) {
+        val mp = mediaPlayerRef.value?.second ?: return@LaunchedEffect
+        val clip = activeAudioClip ?: return@LaunchedEffect
+        val targetMs = ((clip.sourceStart + (playheadSec - clip.startTime) * clip.speed) * 1000f).roundToInt().coerceAtLeast(0)
+        val vol = clip.volume.coerceIn(0f, 1f)
+        runCatching { mp.setVolume(vol, vol) }
+        if (isPlaying) {
+            if (abs(mp.currentPosition - targetMs) > 650) {
+                runCatching { mp.seekTo(targetMs) }
+            }
+            if (!mp.isPlaying) runCatching { mp.start() }
+        } else {
+            if (mp.isPlaying) runCatching { mp.pause() }
+        }
+    }
+
     Box(
         modifier = modifier
             .fillMaxWidth()

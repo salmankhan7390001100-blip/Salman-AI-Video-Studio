@@ -167,6 +167,8 @@ fun ExportSheet(
                     }
                 }
                 is ExportState.Done -> {
+                    var galleryMessage by remember(exportState.file.absolutePath) { mutableStateOf<String?>(null) }
+                    val canSaveToGallery = exportState.mimeType.startsWith("video/") || exportState.mimeType.startsWith("image/")
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -181,14 +183,35 @@ fun ExportSheet(
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(exportState.label, style = MaterialTheme.typography.titleSmall, color = StudioTextPrimary)
                         }
-                        NeonActionButton(
-                            text = "Share / Save File",
-                            icon = Icons.Rounded.Share,
-                            onClick = {
-                                VideoExporter.shareFile(context, exportState.file, exportState.mimeType, "Share ${project.name}")
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                        if (galleryMessage != null) {
+                            Text(galleryMessage!!, style = MaterialTheme.typography.bodySmall, color = StudioNeon)
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            if (canSaveToGallery) {
+                                NeonActionButton(
+                                    text = "Save Gallery",
+                                    icon = Icons.Rounded.Image,
+                                    onClick = {
+                                        val saved = VideoExporter.saveToGallery(
+                                            context,
+                                            exportState.file,
+                                            exportState.mimeType,
+                                            exportState.file.name
+                                        )
+                                        galleryMessage = if (saved) "Saved to Gallery/SalmanAIStudio" else "Use Share button to save file"
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            NeonActionButton(
+                                text = "Share",
+                                icon = Icons.Rounded.Share,
+                                onClick = {
+                                    VideoExporter.shareFile(context, exportState.file, exportState.mimeType, "Share ${project.name}")
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                     }
                 }
                 is ExportState.Error -> {

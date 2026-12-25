@@ -433,6 +433,54 @@ object VideoExporter {
         outFile
     }
 
+    fun saveToGallery(context: Context, file: File, mimeType: String, displayName: String): Boolean {
+        return runCatching {
+            val resolver = context.contentResolver
+            val isVideo = mimeType.startsWith("video/")
+            val isImage = mimeType.startsWith("image/")
+            if (!isVideo && !isImage) return false
+
+            val collection = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                if (isVideo) {
+                    android.provider.MediaStore.Video.Media.getContentUri(android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                } else {
+                    android.provider.MediaStore.Images.Media.getContentUri(android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                }
+            } else {
+                if (isVideo) android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                else android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            }
+
+            val values = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+                put(android.provider.MediaStore.MediaColumns.MIME_TYPE, mimeType)
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                    put(
+                        android.provider.MediaStore.MediaColumns.RELATIVE_PATH,
+                        if (isVideo) "Movies/SalmanAIStudio" else "Pictures/SalmanAIStudio"
+                    )
+                    put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+            }
+
+            val uri = resolver.insert(collection, values) ?: return false
+            resolver.openOutputStream(uri)?.use { out ->
+                file.inputStream().use { input -> input.copyTo(out) }
+            } ?: run {
+                resolver.delete(uri, null, null)
+                return false
+            }
+
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                val doneValues = android.content.ContentValues().apply {
+                    put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0)
+                }
+                resolver.update(uri, doneValues, null, null)
+            }
+            true
+        }.getOrDefault(false)
+    }
+
     fun shareFile(context: Context, file: File, mimeType: String, chooserTitle: String) {
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
         val shareIntent = Intent(Intent.ACTION_SEND).apply {

@@ -91,11 +91,10 @@ fun TimelinePanel(
     val density = LocalDensity.current
     val scrollState = rememberScrollState()
     val totalSeconds = (project.totalDurationSec + 8f).coerceAtLeast(18f)
-    val timelineWidthDp = with(density) { (totalSeconds * zoomPxPerSec).toDp() }
-    val pxPerDp = density.density
-    val secToPx = zoomPxPerSec * pxPerDp / pxPerDp // already in px
-    val trackHeight = 46.dp
-    val headerWidth = 72.dp
+    val secToPx = zoomPxPerSec * (density.density / 2f).coerceAtLeast(1f)
+    val timelineWidthDp = with(density) { (totalSeconds * secToPx).toDp() }
+    val trackHeight = 48.dp
+    val headerWidth = 78.dp
     val rulerHeight = 24.dp
 
     Row(
@@ -292,19 +291,25 @@ private fun TrackHeaderCell(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Column(modifier = Modifier.weight(1f)) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(6.dp))
+                .clickable(onClick = onToggleLock)
+                .padding(vertical = 4.dp)
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     modifier = Modifier
                         .size(6.dp)
                         .clip(CircleShape)
-                        .background(accent)
+                        .background(if (track.locked) StudioTextMuted else accent)
                 )
                 Spacer(modifier = Modifier.width(4.dp))
                 Icon(
-                    imageVector = icon,
-                    contentDescription = track.name,
-                    tint = accent,
+                    imageVector = if (track.locked) Icons.Rounded.Lock else icon,
+                    contentDescription = if (track.locked) "Unlock ${track.name}" else "Lock ${track.name}",
+                    tint = if (track.locked) StudioTextMuted else accent,
                     modifier = Modifier.size(14.dp)
                 )
             }
