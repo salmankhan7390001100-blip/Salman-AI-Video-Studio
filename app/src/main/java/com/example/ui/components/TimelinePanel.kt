@@ -1,0 +1,440 @@
+package com.example.ui.components
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AudioFile
+import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.TextFields
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.model.TimelineClip
+import com.example.model.TimelineTrack
+import com.example.model.TrackKind
+import com.example.model.VideoProject
+import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.StudioBg
+import com.example.ui.theme.StudioBorder
+import com.example.ui.theme.StudioNeon
+import com.example.ui.theme.StudioPanel
+import com.example.ui.theme.StudioPlayhead
+import com.example.ui.theme.StudioSurface
+import com.example.ui.theme.StudioTextMuted
+import com.example.ui.theme.StudioTextPrimary
+import com.example.ui.theme.StudioTextSecondary
+import com.example.ui.theme.TrackAudioColor
+import com.example.ui.theme.TrackOverlayColor
+import com.example.ui.theme.TrackTextColor
+import com.example.ui.theme.TrackVideoColor
+import kotlin.math.ceil
+import kotlin.math.roundToInt
+
+@Composable
+fun TimelinePanel(
+    project: VideoProject,
+    playheadSec: Float,
+    selectedClipId: String?,
+    zoomPxPerSec: Float,
+    onSeek: (Float) -> Unit,
+    onSelectClip: (String) -> Unit,
+    onMoveClip: (String, Float) -> Unit,
+    onToggleMute: (String) -> Unit,
+    onToggleHidden: (String) -> Unit,
+    onToggleLock: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val density = LocalDensity.current
+    val scrollState = rememberScrollState()
+    val totalSeconds = (project.totalDurationSec + 8f).coerceAtLeast(18f)
+    val timelineWidthDp = with(density) { (totalSeconds * zoomPxPerSec).toDp() }
+    val pxPerDp = density.density
+    val secToPx = zoomPxPerSec * pxPerDp / pxPerDp // already in px
+    val trackHeight = 46.dp
+    val headerWidth = 72.dp
+    val rulerHeight = 24.dp
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(StudioBg)
+            .border(width = 1.dp, color = StudioBorder)
+    ) {
+        // Left fixed track headers
+        Column(
+            modifier = Modifier
+                .width(headerWidth)
+                .background(StudioPanel)
+                .border(width = 1.dp, color = StudioBorder)
+        ) {
+            Box(
+                modifier = Modifier
+                    .height(rulerHeight)
+                    .fillMaxWidth()
+                    .background(StudioSurface),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "${project.settings.fps} FPS",
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontSize = 9.sp,
+                    color = StudioTextMuted
+                )
+            }
+            project.tracks.sortedBy { it.order }.forEach { track ->
+                TrackHeaderCell(
+                    track = track,
+                    onToggleMute = { onToggleMute(track.id) },
+                    onToggleHidden = { onToggleHidden(track.id) },
+                    onToggleLock = { onToggleLock(track.id) },
+                    modifier = Modifier.height(trackHeight)
+                )
+            }
+        }
+
+        // Scrollable right track lanes & ruler
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .horizontalScroll(scrollState)
+        ) {
+            Box(modifier = Modifier.width(timelineWidthDp)) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    // Time Ruler (tap or drag to scrub playhead)
+                    Box(
+                        modifier = Modifier
+                            .height(rulerHeight)
+                            .fillMaxWidth()
+                            .background(StudioSurface)
+                            .pointerInput(zoomPxPerSec) {
+                                detectTapGestures { offset ->
+                                    onSeek((offset.x / secToPx).coerceAtLeast(0f))
+                                }
+                            }
+                            .pointerInput(zoomPxPerSec) {
+                                detectHorizontalDragGestures { change, _ ->
+                                    change.consume()
+                                    onSeek((change.position.x / secToPx).coerceAtLeast(0f))
+                                }
+                            }
+                    ) {
+                        val tickCount = ceil(totalSeconds).toInt()
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            for (sec in 0..tickCount) {
+                                val x = sec * secToPx
+                                drawLine(
+                                    color = StudioBorder,
+                                    start = Offset(x, size.height * 0.45f),
+                                    end = Offset(x, size.height),
+                                    strokeWidth = 1.5f
+                                )
+                                val halfX = (sec + 0.5f) * secToPx
+                                drawLine(
+                                    color = StudioBorder.copy(alpha = 0.55f),
+                                    start = Offset(halfX, size.height * 0.72f),
+                                    end = Offset(halfX, size.height),
+                                    strokeWidth = 1f
+                                )
+                            }
+                        }
+                        for (sec in 0..ceil(totalSeconds).toInt() step 2) {
+                            Text(
+                                text = "${sec}s",
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 9.sp,
+                                color = StudioTextSecondary,
+                                modifier = Modifier
+                                    .offset { IntOffset((sec * secToPx + 4f).roundToInt(), 2) }
+                            )
+                        }
+                    }
+
+                    // Track lanes
+                    project.tracks.sortedBy { it.order }.forEach { track ->
+                        val trackClips = project.clips.filter { it.trackId == track.id }
+                        Box(
+                            modifier = Modifier
+                                .height(trackHeight)
+                                .fillMaxWidth()
+                                .background(
+                                    if (track.order % 2 == 0) Color(0xFF070C18) else Color(0xFF090F1E)
+                                )
+                                .border(width = 0.5.dp, color = StudioBorder.copy(alpha = 0.6f))
+                                .pointerInput(zoomPxPerSec) {
+                                    detectTapGestures { offset ->
+                                        onSeek((offset.x / secToPx).coerceAtLeast(0f))
+                                    }
+                                }
+                        ) {
+                            trackClips.forEach { clip ->
+                                val assetPeaks = remember(clip.assetId, project.mediaAssets) {
+                                    project.mediaAssets.firstOrNull { it.id == clip.assetId }?.waveformPeaks.orEmpty()
+                                }
+                                TimelineClipBlock(
+                                    clip = clip,
+                                    selected = clip.id == selectedClipId,
+                                    locked = track.locked,
+                                    secToPx = secToPx,
+                                    waveformPeaks = assetPeaks,
+                                    onSelect = { onSelectClip(clip.id) },
+                                    onDragDeltaSec = { dt -> onMoveClip(clip.id, dt) }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Vertical Playhead Indicator Line + Scrub Handle
+                val playheadX = (playheadSec * secToPx).roundToInt()
+                Box(
+                    modifier = Modifier
+                        .offset { IntOffset(playheadX - 10, 0) }
+                        .width(20.dp)
+                        .height(rulerHeight + trackHeight * project.tracks.size)
+                ) {
+                    // Triangle handle at ruler top
+                    Canvas(
+                        modifier = Modifier
+                            .size(16.dp)
+                            .align(Alignment.TopCenter)
+                    ) {
+                        val path = Path().apply {
+                            moveTo(0f, 0f)
+                            lineTo(size.width, 0f)
+                            lineTo(size.width / 2f, size.height * 0.85f)
+                            close()
+                        }
+                        drawPath(path, color = StudioPlayhead)
+                    }
+                    // Thin glowing needle line
+                    Box(
+                        modifier = Modifier
+                            .width(2.dp)
+                            .fillMaxHeight()
+                            .align(Alignment.TopCenter)
+                            .background(StudioPlayhead)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TrackHeaderCell(
+    track: TimelineTrack,
+    onToggleMute: () -> Unit,
+    onToggleHidden: () -> Unit,
+    onToggleLock: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val accent = when (track.kind) {
+        TrackKind.VIDEO -> TrackVideoColor
+        TrackKind.OVERLAY -> TrackOverlayColor
+        TrackKind.TEXT -> TrackTextColor
+        TrackKind.AUDIO -> TrackAudioColor
+    }
+    val icon = when (track.kind) {
+        TrackKind.VIDEO -> Icons.Rounded.Movie
+        TrackKind.OVERLAY -> Icons.Rounded.Layers
+        TrackKind.TEXT -> Icons.Rounded.TextFields
+        TrackKind.AUDIO -> Icons.Rounded.AudioFile
+    }
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .border(width = 0.5.dp, color = StudioBorder)
+            .padding(start = 6.dp, end = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(accent)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Icon(
+                    imageVector = icon,
+                    contentDescription = track.name,
+                    tint = accent,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+            Text(
+                text = when (track.kind) {
+                    TrackKind.VIDEO -> "Video"
+                    TrackKind.OVERLAY -> "FX"
+                    TrackKind.TEXT -> "Text"
+                    TrackKind.AUDIO -> "Audio"
+                },
+                fontSize = 9.sp,
+                color = StudioTextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        IconButton(
+            onClick = {
+                when (track.kind) {
+                    TrackKind.AUDIO -> onToggleMute()
+                    TrackKind.TEXT, TrackKind.VIDEO, TrackKind.OVERLAY -> onToggleHidden()
+                }
+            },
+            modifier = Modifier.size(48.dp)
+        ) {
+            Icon(
+                imageVector = when {
+                    track.kind == TrackKind.AUDIO && track.muted -> Icons.Rounded.VolumeOff
+                    track.kind == TrackKind.AUDIO -> Icons.Rounded.VolumeUp
+                    track.hidden -> Icons.Rounded.VisibilityOff
+                    track.locked -> Icons.Rounded.Lock
+                    else -> Icons.Rounded.Visibility
+                },
+                contentDescription = "Toggle track ${track.name}",
+                tint = if (track.muted || track.hidden) StudioTextMuted else StudioTextSecondary,
+                modifier = Modifier.size(14.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun TimelineClipBlock(
+    clip: TimelineClip,
+    selected: Boolean,
+    locked: Boolean,
+    secToPx: Float,
+    waveformPeaks: List<Float>,
+    onSelect: () -> Unit,
+    onDragDeltaSec: (Float) -> Unit
+) {
+    val density = LocalDensity.current
+    val leftPx = (clip.startTime * secToPx).roundToInt()
+    val widthDp = with(density) { (clip.duration * secToPx).coerceAtLeast(36f).toDp() }
+    val baseColor = Color(clip.accentHex)
+
+    Box(
+        modifier = Modifier
+            .offset { IntOffset(leftPx, 4) }
+            .width(widthDp)
+            .height(38.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(baseColor.copy(alpha = if (selected) 0.42f else 0.25f))
+            .border(
+                width = if (selected) 2.dp else 1.dp,
+                color = if (selected) StudioNeon else baseColor.copy(alpha = 0.7f),
+                shape = RoundedCornerShape(8.dp)
+            )
+            .clickable(onClick = onSelect)
+            .then(
+                if (!locked) {
+                    Modifier.pointerInput(clip.id, secToPx) {
+                        detectHorizontalDragGestures { change, dragAmount ->
+                            change.consume()
+                            onDragDeltaSec(dragAmount / secToPx)
+                        }
+                    }
+                } else Modifier
+            )
+    ) {
+        // Optional waveform bars for audio clips
+        if (waveformPeaks.isNotEmpty()) {
+            Canvas(modifier = Modifier.fillMaxSize().padding(horizontal = 4.dp, vertical = 4.dp)) {
+                val barW = (size.width / waveformPeaks.size).coerceAtLeast(2f)
+                waveformPeaks.forEachIndexed { idx, amp ->
+                    val x = idx * barW + barW * 0.5f
+                    val h = size.height * amp * 0.85f
+                    drawLine(
+                        color = baseColor.copy(alpha = 0.65f),
+                        start = Offset(x, size.height / 2f - h / 2f),
+                        end = Offset(x, size.height / 2f + h / 2f),
+                        strokeWidth = (barW * 0.55f).coerceAtLeast(1.5f)
+                    )
+                }
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 7.dp, vertical = 3.dp),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = clip.text?.content?.take(18) ?: clip.name,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = StudioTextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "${"%.1f".format(clip.duration)}s",
+                fontFamily = JetBrainsMonoFontFamily,
+                fontSize = 8.sp,
+                color = StudioTextSecondary
+            )
+        }
+
+        // Keyframe diamond markers
+        val kfTimes = remember(clip.keyframes) { clip.keyframes.allTimes() }
+        kfTimes.forEach { t ->
+            val ratio = (t / clip.duration.coerceAtLeast(0.1f)).coerceIn(0f, 1f)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .offset(x = widthDp * ratio - 3.dp, y = (-3).dp)
+                    .size(6.dp)
+                    .background(StudioNeon, shape = RoundedCornerShape(1.dp))
+            )
+        }
+    }
+}

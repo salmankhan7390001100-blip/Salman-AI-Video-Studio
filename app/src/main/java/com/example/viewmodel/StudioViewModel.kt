@@ -1,0 +1,1022 @@
+package com.example.viewmodel
+
+import android.app.Application
+import android.content.Intent
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.util.Log
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.ai.StudioAiService
+import com.example.data.ProjectJsonCodec
+import com.example.data.StudioDatabase
+import com.example.data.StudioRepository
+import com.example.export.VideoExporter
+import com.example.model.AiEditPlan
+import com.example.model.AiEditStyle
+import com.example.model.AspectRatioPreset
+import com.example.model.BrandLogoSettings
+import com.example.model.CaptionCue
+import com.example.model.ColorFilterPreset
+import com.example.model.EffectPreset
+import com.example.model.ExportResolution
+import com.example.model.Keyframe
+import com.example.model.MediaAsset
+import com.example.model.MediaKind
+import com.example.model.ProjectSettings
+import com.example.model.ScriptScenePlan
+import com.example.model.TextAnimation
+import com.example.model.TextFontOption
+import com.example.model.TextStyleConfig
+import com.example.model.TimelineClip
+import com.example.model.TrackKind
+import com.example.model.TransitionType
+import com.example.model.VideoProject
+import com.example.model.defaultTracks
+import com.example.utils.buildWaveformPeaks
+import com.example.utils.containsUrduOrArabic
+import com.example.utils.createStarterDemoProject
+import com.example.utils.generateSrtContent
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.UUID
+
+private const val TAG = "StudioViewModel"
+private const val MAX_HISTORY = 30
+
+enum class StudioScreen { HOME, EDITOR, AI_STUDIO }
+enum class EditorToolTab(val label: String) {
+    MEDIA("Media"),
+    EDIT("Edit"),
+    TEXT("Text"),
+    FX("FX"),
+    TRANSFORM("Transform"),
+    BRAND("Brand"),
+    AI("AI")
+}
+
+enum class AiToolTab(val label: String) {
+    AUTO_EDIT("Auto Edit"),
+    SCRIPT_TO_VIDEO("Script"),
+    CAPTIONS("Captions")
+}
+
+sealed interface AiTaskState {
+    data object Idle : AiTaskState
+    data class Loading(val label: String) : AiTaskState
+    data class Error(val message: String) : AiTaskState
+    data class Success(val message: String) : AiTaskState
+}
+
+sealed interface ExportState {
+    data object Idle : ExportState
+    data class Working(val progress: Float, val status: String) : ExportState
+    data class Done(val file: File, val mimeType: String, val label: String) : ExportState
+    data class Error(val message: String) : ExportState
+}
+
+class StudioViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val repository: StudioRepository by lazy {
+        StudioRepository(StudioDatabase.getInstance(application).projectDao())
+    }
+    private val aiService = StudioAiService()
+
+    val projects: StateFlow<List<VideoProject>> = repository.projects
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _currentScreen = MutableStateFlow(StudioScreen.HOME)
+    val currentScreen: StateFlow<StudioScreen> = _currentScreen.asStateFlow()
+
+    private val _activeProject = MutableStateFlow<VideoProject?>(null)
+    val activeProject: StateFlow<VideoProject?> = _activeProject.asStateFlow()
+
+    private val _selectedClipId = MutableStateFlow<String?>(null)
+    val selectedClipId: StateFlow<String?> = _selectedClipId.asStateFlow()
+
+    private val _activeToolTab = MutableStateFlow(EditorToolTab.MEDIA)
+    val activeToolTab: StateFlow<EditorToolTab> = _activeToolTab.asStateFlow()
+
+    private val _aiToolTab = MutableStateFlow(AiToolTab.AUTO_EDIT)
+    val aiToolTab: StateFlow<AiToolTab> = _aiToolTab.asStateFlow()
+
+    private val _playheadSec = MutableStateFlow(0f)
+    val playheadSec: StateFlow<Float> = _playheadSec.asStateFlow()
+
+    private val _isPlaying = MutableStateFlow(false)
+    val isPlaying: StateFlow<Boolean> = _isPlaying.asStateFlow()
+
+    private val _timelineZoomPxPerSec = MutableStateFlow(64f)
+    val timelineZoomPxPerSec: StateFlow<Float> = _timelineZoomPxPerSec.asStateFlow()
+
+    private val _statusMessage = MutableStateFlow<String?>(null)
+    val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
+
+    private val _canUndo = MutableStateFlow(false)
+    val canUndo: StateFlow<Boolean> = _canUndo.asStateFlow()
+
+    private val _canRedo = MutableStateFlow(false)
+    val canRedo: StateFlow<Boolean> = _canRedo.asStateFlow()
+
+    // AI Studio state
+    private val _aiTaskState = MutableStateFlow<AiTaskState>(AiTaskState.Idle)
+    val aiTaskState: StateFlow<AiTaskState> = _aiTaskState.asStateFlow()
+
+    private val _autoEditPlan = MutableStateFlow<AiEditPlan?>(null)
+    val autoEditPlan: StateFlow<AiEditPlan?> = _autoEditPlan.asStateFlow()
+
+    private val _scriptScenes = MutableStateFlow<List<ScriptScenePlan>>(emptyList())
+    val scriptScenes: StateFlow<List<ScriptScenePlan>> = _scriptScenes.asStateFlow()
+
+    private val _captionCues = MutableStateFlow<List<CaptionCue>>(emptyList())
+    val captionCues: StateFlow<List<CaptionCue>> = _captionCues.asStateFlow()
+
+    // Export state
+    private val _showExportSheet = MutableStateFlow(false)
+    val showExportSheet: StateFlow<Boolean> = _showExportSheet.asStateFlow()
+
+    private val _exportState = MutableStateFlow<ExportState>(ExportState.Idle)
+    val exportState: StateFlow<ExportState> = _exportState.asStateFlow()
+
+    private val undoStack = ArrayDeque<VideoProject>()
+    private val redoStack = ArrayDeque<VideoProject>()
+    private var playbackJob: Job? = null
+    private var exportJob: Job? = null
+
+    init {
+        viewModelScope.launch {
+            if (repository.countProjects() == 0) {
+                repository.saveProject(createStarterDemoProject())
+            }
+        }
+    }
+
+    fun clearStatusMessage() {
+        _statusMessage.value = null
+    }
+
+    private fun postStatus(msg: String) {
+        _statusMessage.value = msg
+    }
+
+    // --- Navigation ---
+    fun openProject(project: VideoProject) {
+        pausePlayback()
+        undoStack.clear()
+        redoStack.clear()
+        updateHistoryFlags()
+        _activeProject.value = project
+        _selectedClipId.value = project.clips.firstOrNull()?.id
+        _playheadSec.value = 0f
+        _currentScreen.value = StudioScreen.EDITOR
+    }
+
+    fun openAiStudio(initialTab: AiToolTab = AiToolTab.AUTO_EDIT, project: VideoProject? = null) {
+        pausePlayback()
+        if (project != null) {
+            _activeProject.value = project
+        } else if (_activeProject.value == null) {
+            val target = projects.value.firstOrNull() ?: createStarterDemoProject()
+            _activeProject.value = target
+            viewModelScope.launch { repository.saveProject(target) }
+        }
+        _aiToolTab.value = initialTab
+        _aiTaskState.value = AiTaskState.Idle
+        _currentScreen.value = StudioScreen.AI_STUDIO
+    }
+
+    fun navigateBack() {
+        pausePlayback()
+        when (_currentScreen.value) {
+            StudioScreen.AI_STUDIO -> {
+                _currentScreen.value = if (_activeProject.value != null) StudioScreen.EDITOR else StudioScreen.HOME
+            }
+            StudioScreen.EDITOR -> {
+                _currentScreen.value = StudioScreen.HOME
+            }
+            StudioScreen.HOME -> Unit
+        }
+    }
+
+    fun navigateHome() {
+        pausePlayback()
+        _currentScreen.value = StudioScreen.HOME
+    }
+
+    fun selectToolTab(tab: EditorToolTab) {
+        if (tab == EditorToolTab.AI) {
+            openAiStudio(AiToolTab.AUTO_EDIT, _activeProject.value)
+        } else {
+            _activeToolTab.value = tab
+        }
+    }
+
+    fun selectAiTab(tab: AiToolTab) {
+        _aiToolTab.value = tab
+        _aiTaskState.value = AiTaskState.Idle
+    }
+
+    // --- Project CRUD ---
+    fun createNewProject(name: String, aspectRatio: AspectRatioPreset) {
+        val project = VideoProject(
+            name = name.trim().ifBlank { "Untitled Project" },
+            settings = ProjectSettings(aspectRatio = aspectRatio),
+            tracks = defaultTracks(),
+            mediaAssets = emptyList(),
+            clips = emptyList()
+        )
+        viewModelScope.launch {
+            repository.saveProject(project)
+            openProject(project)
+            postStatus("Created \"${project.name}\"")
+        }
+    }
+
+    fun loadDemoProject() {
+        val demo = createStarterDemoProject().copy(
+            id = UUID.randomUUID().toString(),
+            name = "STV Showcase Reel"
+        )
+        viewModelScope.launch {
+            repository.saveProject(demo)
+            openProject(demo)
+            postStatus("Loaded demo showcase project")
+        }
+    }
+
+    fun duplicateProject(project: VideoProject) {
+        val copy = project.copy(
+            id = UUID.randomUUID().toString(),
+            name = "${project.name} Copy",
+            createdAt = System.currentTimeMillis(),
+            updatedAt = System.currentTimeMillis()
+        )
+        viewModelScope.launch {
+            repository.saveProject(copy)
+            postStatus("Duplicated \"${project.name}\"")
+        }
+    }
+
+    fun deleteProject(projectId: String) {
+        viewModelScope.launch {
+            repository.deleteProject(projectId)
+            if (_activeProject.value?.id == projectId) {
+                _activeProject.value = null
+                _currentScreen.value = StudioScreen.HOME
+            }
+            postStatus("Project deleted")
+        }
+    }
+
+    fun renameActiveProject(newName: String) {
+        val clean = newName.trim().ifBlank { return }
+        mutateProject { it.copy(name = clean) }
+    }
+
+    fun setAspectRatio(preset: AspectRatioPreset) {
+        mutateProject { it.copy(settings = it.settings.copy(aspectRatio = preset)) }
+    }
+
+    fun setFps(fps: Int) {
+        mutateProject { it.copy(settings = it.settings.copy(fps = fps)) }
+    }
+
+    fun toggleSnap() {
+        mutateProject(recordHistory = false) {
+            it.copy(settings = it.settings.copy(snapEnabled = !it.settings.snapEnabled))
+        }
+    }
+
+    fun updateBranding(transform: (BrandLogoSettings) -> BrandLogoSettings) {
+        mutateProject(recordHistory = false) { it.copy(branding = transform(it.branding)) }
+    }
+
+    // --- History ---
+    private fun mutateProject(recordHistory: Boolean = true, transform: (VideoProject) -> VideoProject) {
+        val current = _activeProject.value ?: return
+        val updated = transform(current).copy(updatedAt = System.currentTimeMillis())
+        if (recordHistory) {
+            undoStack.addLast(current)
+            if (undoStack.size > MAX_HISTORY) undoStack.removeFirst()
+            redoStack.clear()
+            updateHistoryFlags()
+        }
+        _activeProject.value = updated
+        viewModelScope.launch { repository.saveProject(updated) }
+    }
+
+    fun undo() {
+        if (undoStack.isEmpty()) return
+        val current = _activeProject.value ?: return
+        redoStack.addLast(current)
+        val prev = undoStack.removeLast()
+        _activeProject.value = prev
+        if (prev.clips.none { it.id == _selectedClipId.value }) {
+            _selectedClipId.value = prev.clips.firstOrNull()?.id
+        }
+        updateHistoryFlags()
+        viewModelScope.launch { repository.saveProject(prev) }
+        postStatus("Undid last change")
+    }
+
+    fun redo() {
+        if (redoStack.isEmpty()) return
+        val current = _activeProject.value ?: return
+        undoStack.addLast(current)
+        val next = redoStack.removeLast()
+        _activeProject.value = next
+        if (next.clips.none { it.id == _selectedClipId.value }) {
+            _selectedClipId.value = next.clips.firstOrNull()?.id
+        }
+        updateHistoryFlags()
+        viewModelScope.launch { repository.saveProject(next) }
+        postStatus("Redid change")
+    }
+
+    private fun updateHistoryFlags() {
+        _canUndo.value = undoStack.isNotEmpty()
+        _canRedo.value = redoStack.isNotEmpty()
+    }
+
+    // --- Playback ---
+    fun togglePlayback() {
+        if (_isPlaying.value) pausePlayback() else startPlayback()
+    }
+
+    private fun startPlayback() {
+        val proj = _activeProject.value ?: return
+        val total = proj.totalDurationSec.coerceAtLeast(1f)
+        if (_playheadSec.value >= total - 0.05f) {
+            _playheadSec.value = 0f
+        }
+        _isPlaying.value = true
+        playbackJob?.cancel()
+        playbackJob = viewModelScope.launch {
+            val stepMs = 33L
+            var lastNs = System.nanoTime()
+            while (_isPlaying.value) {
+                delay(stepMs)
+                val nowNs = System.nanoTime()
+                val dt = ((nowNs - lastNs) / 1_000_000_000f).coerceIn(0f, 0.1f)
+                lastNs = nowNs
+                val maxDur = _activeProject.value?.totalDurationSec ?: 10f
+                val next = _playheadSec.value + dt
+                if (next >= maxDur) {
+                    _playheadSec.value = maxDur
+                    _isPlaying.value = false
+                    break
+                } else {
+                    _playheadSec.value = next
+                }
+            }
+        }
+    }
+
+    fun pausePlayback() {
+        _isPlaying.value = false
+        playbackJob?.cancel()
+        playbackJob = null
+    }
+
+    fun seekTo(sec: Float) {
+        val total = (_activeProject.value?.totalDurationSec ?: 10f) + 5f
+        _playheadSec.value = sec.coerceIn(0f, total)
+    }
+
+    fun rewindToStart() {
+        pausePlayback()
+        _playheadSec.value = 0f
+    }
+
+    fun stepFrame(forward: Boolean) {
+        pausePlayback()
+        val fps = (_activeProject.value?.settings?.fps ?: 30).coerceAtLeast(1)
+        val delta = 1f / fps
+        seekTo(_playheadSec.value + if (forward) delta else -delta)
+    }
+
+    fun setTimelineZoom(pxPerSec: Float) {
+        _timelineZoomPxPerSec.value = pxPerSec.coerceIn(28f, 160f)
+    }
+
+    // --- Media Import ---
+    fun importMediaUri(uri: Uri, fallbackKind: MediaKind) {
+        viewModelScope.launch {
+            val app = getApplication<Application>()
+            runCatching {
+                app.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val asset = withContext(Dispatchers.IO) { inspectUri(uri, fallbackKind) }
+            val current = _activeProject.value
+            if (current == null) {
+                val created = VideoProject(
+                    name = asset.name.substringBeforeLast('.').take(24).ifBlank { "New Studio Edit" },
+                    mediaAssets = listOf(asset),
+                    tracks = defaultTracks()
+                )
+                repository.saveProject(created)
+                openProject(created)
+                appendAssetToTimeline(asset)
+            } else {
+                mutateProject { it.copy(mediaAssets = it.mediaAssets + asset) }
+                appendAssetToTimeline(asset)
+            }
+            postStatus("Imported ${asset.name}")
+        }
+    }
+
+    private fun inspectUri(uri: Uri, fallbackKind: MediaKind): MediaAsset {
+        val cr = getApplication<Application>().contentResolver
+        val mime = cr.getType(uri) ?: when (fallbackKind) {
+            MediaKind.VIDEO -> "video/mp4"
+            MediaKind.AUDIO -> "audio/mpeg"
+            MediaKind.IMAGE -> "image/jpeg"
+        }
+        val kind = when {
+            mime.startsWith("video") -> MediaKind.VIDEO
+            mime.startsWith("audio") -> MediaKind.AUDIO
+            else -> MediaKind.IMAGE
+        }
+        var name = "Imported ${kind.name.lowercase().replaceFirstChar { it.uppercase() }}"
+        var size = 0L
+        runCatching {
+            cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
+                    if (nameIdx >= 0) c.getString(nameIdx)?.let { name = it }
+                    if (sizeIdx >= 0) size = c.getLong(sizeIdx)
+                }
+            }
+        }
+        var durationSec = if (kind == MediaKind.IMAGE) 5f else 8f
+        var width = 1920
+        var height = 1080
+        if (kind == MediaKind.VIDEO || kind == MediaKind.AUDIO) {
+            val retriever = MediaMetadataRetriever()
+            runCatching {
+                retriever.setDataSource(getApplication(), uri)
+                val durMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 8000L
+                durationSec = (durMs / 1000f).coerceIn(1f, 3600f)
+                width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: width
+                height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: height
+            }
+            runCatching { retriever.release() }
+        }
+        return MediaAsset(
+            name = name,
+            kind = kind,
+            uriString = uri.toString(),
+            mimeType = mime,
+            sizeBytes = size,
+            durationSec = durationSec,
+            width = width,
+            height = height,
+            waveformPeaks = if (kind == MediaKind.AUDIO || kind == MediaKind.VIDEO) {
+                buildWaveformPeaks(name.hashCode())
+            } else emptyList()
+        )
+    }
+
+    fun appendAssetToTimeline(asset: MediaAsset, asOverlay: Boolean = false) {
+        val project = _activeProject.value ?: return
+        val trackKind = when {
+            asset.kind == MediaKind.AUDIO -> TrackKind.AUDIO
+            asOverlay -> TrackKind.OVERLAY
+            else -> TrackKind.VIDEO
+        }
+        val track = project.tracks.firstOrNull { it.kind == trackKind } ?: project.tracks.first()
+        val endOnTrack = project.clips.filter { it.trackId == track.id }.maxOfOrNull { it.endTime } ?: 0f
+        val accent = when (trackKind) {
+            TrackKind.VIDEO -> 0xFF0EA5E9
+            TrackKind.OVERLAY -> 0xFF10B981
+            TrackKind.AUDIO -> 0xFFF59E0B
+            TrackKind.TEXT -> 0xFFA855F7
+        }
+        val clip = TimelineClip(
+            trackId = track.id,
+            kind = trackKind,
+            name = asset.name.substringBeforeLast('.').take(26),
+            assetId = asset.id,
+            accentHex = accent,
+            startTime = endOnTrack,
+            duration = asset.durationSec.coerceIn(1f, 30f),
+            sourceDuration = asset.durationSec.coerceIn(1f, 30f)
+        )
+        mutateProject { it.copy(clips = it.clips + clip) }
+        _selectedClipId.value = clip.id
+        postStatus("Added \"${clip.name}\" to ${track.name}")
+    }
+
+    fun addDemoSceneClip(isStudio: Boolean) {
+        val id = if (isStudio) "demo_studio" else "demo_city"
+        val resName = if (isStudio) "img_demo_scene_studio_1798193459375" else "img_demo_scene_city_1798193459255"
+        val name = if (isStudio) "Creator Studio Shot" else "Cyber Skyline Intro"
+        val project = _activeProject.value ?: return
+        val existing = project.mediaAssets.firstOrNull { it.id == id }
+        val asset = existing ?: MediaAsset(
+            id = id,
+            name = name,
+            kind = MediaKind.IMAGE,
+            uriString = "",
+            drawableResName = resName,
+            mimeType = "image/jpeg",
+            durationSec = 5f
+        )
+        if (existing == null) {
+            mutateProject(recordHistory = false) { it.copy(mediaAssets = it.mediaAssets + asset) }
+        }
+        appendAssetToTimeline(asset)
+    }
+
+    // --- Clip Editing ---
+    fun selectClip(clipId: String?) {
+        _selectedClipId.value = clipId
+    }
+
+    fun getSelectedClip(): TimelineClip? =
+        _activeProject.value?.clips?.firstOrNull { it.id == _selectedClipId.value }
+
+    fun updateSelectedClip(recordHistory: Boolean = true, transform: (TimelineClip) -> TimelineClip) {
+        val id = _selectedClipId.value ?: return
+        mutateProject(recordHistory = recordHistory) { proj ->
+            proj.copy(clips = proj.clips.map { if (it.id == id) transform(it) else it })
+        }
+    }
+
+    fun addTextClip(content: String = "New Caption", rtl: Boolean = false) {
+        val project = _activeProject.value ?: return
+        val track = project.tracks.firstOrNull { it.kind == TrackKind.TEXT } ?: return
+        val autoRtl = rtl || containsUrduOrArabic(content)
+        val clip = TimelineClip(
+            trackId = track.id,
+            kind = TrackKind.TEXT,
+            name = if (autoRtl) "Urdu Caption" else "Caption",
+            accentHex = 0xFFA855F7,
+            startTime = _playheadSec.value.coerceAtLeast(0f),
+            duration = 4f,
+            text = TextStyleConfig(
+                content = content,
+                font = if (autoRtl) TextFontOption.URDU_ARABIC else TextFontOption.MONTSERRAT,
+                fontSizeSp = 22f,
+                colorHex = if (autoRtl) 0xFF00D4FF else 0xFFFFFFFF,
+                animation = TextAnimation.POP,
+                rtl = autoRtl
+            )
+        )
+        mutateProject { it.copy(clips = it.clips + clip) }
+        _selectedClipId.value = clip.id
+        _activeToolTab.value = EditorToolTab.TEXT
+        postStatus(if (autoRtl) "Added Urdu RTL caption" else "Added text caption")
+    }
+
+    fun splitSelectedOrActiveAtPlayhead() {
+        val project = _activeProject.value ?: return
+        val t = _playheadSec.value
+        val candidate = project.clips.firstOrNull { it.id == _selectedClipId.value && t > it.startTime + 0.35f && t < it.endTime - 0.35f }
+            ?: project.clips.firstOrNull { t > it.startTime + 0.35f && t < it.endTime - 0.35f }
+        if (candidate == null) {
+            postStatus("Move playhead inside a clip to split")
+            return
+        }
+        val firstDur = t - candidate.startTime
+        val secondDur = candidate.duration - firstDur
+        val first = candidate.copy(duration = firstDur, sourceDuration = firstDur)
+        val second = candidate.copy(
+            id = UUID.randomUUID().toString(),
+            name = "${candidate.name} Pt.2",
+            startTime = t,
+            duration = secondDur,
+            sourceStart = candidate.sourceStart + firstDur * candidate.speed,
+            sourceDuration = secondDur
+        )
+        mutateProject { p ->
+            p.copy(clips = p.clips.flatMap { if (it.id == candidate.id) listOf(first, second) else listOf(it) })
+        }
+        _selectedClipId.value = second.id
+        postStatus("Split clip at ${"%.1f".format(t)}s")
+    }
+
+    fun duplicateSelectedClip() {
+        val selected = getSelectedClip() ?: return
+        val dup = selected.copy(
+            id = UUID.randomUUID().toString(),
+            name = "${selected.name} Copy",
+            startTime = selected.endTime + 0.1f
+        )
+        mutateProject { it.copy(clips = it.clips + dup) }
+        _selectedClipId.value = dup.id
+        postStatus("Duplicated clip")
+    }
+
+    fun deleteSelectedClip() {
+        val id = _selectedClipId.value ?: return
+        mutateProject { p -> p.copy(clips = p.clips.filterNot { it.id == id }) }
+        _selectedClipId.value = _activeProject.value?.clips?.firstOrNull()?.id
+        postStatus("Removed clip")
+    }
+
+    fun moveClipBy(clipId: String, deltaSec: Float, recordHistory: Boolean = false) {
+        val snap = _activeProject.value?.settings?.snapEnabled ?: true
+        mutateProject(recordHistory = recordHistory) { p ->
+            p.copy(clips = p.clips.map { c ->
+                if (c.id == clipId) {
+                    var target = (c.startTime + deltaSec).coerceAtLeast(0f)
+                    if (snap) {
+                        val snapTargets = listOf(0f, _playheadSec.value) +
+                            p.clips.filter { it.id != c.id }.flatMap { listOf(it.startTime, it.endTime) }
+                        snapTargets.firstOrNull { kotlin.math.abs(it - target) < 0.18f }?.let { target = it }
+                    }
+                    c.copy(startTime = target)
+                } else c
+            })
+        }
+    }
+
+    fun toggleTrackMute(trackId: String) {
+        mutateProject(recordHistory = false) { p ->
+            p.copy(tracks = p.tracks.map { if (it.id == trackId) it.copy(muted = !it.muted) else it })
+        }
+    }
+
+    fun toggleTrackHidden(trackId: String) {
+        mutateProject(recordHistory = false) { p ->
+            p.copy(tracks = p.tracks.map { if (it.id == trackId) it.copy(hidden = !it.hidden) else it })
+        }
+    }
+
+    fun toggleTrackLock(trackId: String) {
+        mutateProject(recordHistory = false) { p ->
+            p.copy(tracks = p.tracks.map { if (it.id == trackId) it.copy(locked = !it.locked) else it })
+        }
+    }
+
+    fun addKeyframeAtPlayhead() {
+        val clip = getSelectedClip() ?: return
+        val localT = (_playheadSec.value - clip.startTime).coerceIn(0f, clip.duration)
+        updateSelectedClip { c ->
+            val scaleKf = Keyframe(time = localT, value = c.transform.scale)
+            val rotKf = Keyframe(time = localT, value = c.transform.rotation)
+            val opKf = Keyframe(time = localT, value = c.adjustments.opacity)
+            c.copy(
+                keyframes = c.keyframes.copy(
+                    scale = (c.keyframes.scale.filter { kotlin.math.abs(it.time - localT) > 0.08f } + scaleKf).sortedBy { it.time },
+                    rotation = (c.keyframes.rotation.filter { kotlin.math.abs(it.time - localT) > 0.08f } + rotKf).sortedBy { it.time },
+                    opacity = (c.keyframes.opacity.filter { kotlin.math.abs(it.time - localT) > 0.08f } + opKf).sortedBy { it.time }
+                )
+            )
+        }
+        postStatus("Added keyframe at ${"%.1f".format(localT)}s")
+    }
+
+    fun clearSelectedKeyframes() {
+        updateSelectedClip { it.copy(keyframes = com.example.model.KeyframeChannels()) }
+        postStatus("Cleared keyframes")
+    }
+
+    // --- AI Studio Actions ---
+    fun runAutoEdit(style: AiEditStyle, targetDurationSec: Int, captionLanguage: String) {
+        val proj = _activeProject.value ?: return
+        viewModelScope.launch {
+            _aiTaskState.value = AiTaskState.Loading("Gemini is crafting your ${style.label} edit...")
+            try {
+                val plan = aiService.generateAutoEditPlan(
+                    projectName = proj.name,
+                    style = style,
+                    assets = proj.mediaAssets,
+                    targetDurationSec = targetDurationSec,
+                    captionLanguage = captionLanguage
+                )
+                _autoEditPlan.value = plan
+                _aiTaskState.value = AiTaskState.Success("Generated ${plan.decisions.size} smart editing decisions")
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "Auto Edit timed out", e)
+                _aiTaskState.value = AiTaskState.Error("AI request timed out. Please check connection and retry.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Auto Edit failed", e)
+                _aiTaskState.value = AiTaskState.Error(e.localizedMessage ?: "AI Auto Edit failed.")
+            }
+        }
+    }
+
+    fun toggleDecisionAccepted(decisionId: String) {
+        val plan = _autoEditPlan.value ?: return
+        _autoEditPlan.value = plan.copy(
+            decisions = plan.decisions.map { if (it.id == decisionId) it.copy(accepted = !it.accepted) else it }
+        )
+    }
+
+    fun applyAutoEditPlan() {
+        val plan = _autoEditPlan.value ?: return
+        val proj = _activeProject.value ?: return
+        val accepted = plan.decisions.filter { it.accepted }
+        if (accepted.isEmpty()) {
+            postStatus("Select at least one edit decision")
+            return
+        }
+
+        // Ensure demo assets exist if AI referenced them
+        val extraAssets = mutableListOf<MediaAsset>()
+        accepted.forEach { d ->
+            if (proj.mediaAssets.none { it.id == d.assetId } && extraAssets.none { it.id == d.assetId }) {
+                if (d.assetId == "demo_city") {
+                    extraAssets += MediaAsset("demo_city", "Cyber Skyline Intro", MediaKind.IMAGE, "", "img_demo_scene_city_1798193459255", "image/jpeg", durationSec = 5f)
+                } else if (d.assetId == "demo_studio") {
+                    extraAssets += MediaAsset("demo_studio", "Creator Studio Shot", MediaKind.IMAGE, "", "img_demo_scene_studio_1798193459375", "image/jpeg", durationSec = 5f)
+                }
+            }
+        }
+
+        var cursor = 0f
+        val newClips = mutableListOf<TimelineClip>()
+        accepted.forEachIndexed { idx, d ->
+            val vClip = TimelineClip(
+                trackId = "track_video",
+                kind = TrackKind.VIDEO,
+                name = d.assetName.take(24),
+                assetId = d.assetId,
+                accentHex = if (idx % 2 == 0) 0xFF0EA5E9 else 0xFF0284C7,
+                startTime = cursor,
+                duration = d.duration,
+                sourceStart = d.sourceStart,
+                sourceDuration = d.duration,
+                effect = d.suggestedEffect,
+                transitionIn = d.suggestedTransition
+            )
+            newClips += vClip
+            if (d.caption.isNotBlank()) {
+                val rtl = containsUrduOrArabic(d.caption)
+                newClips += TimelineClip(
+                    trackId = "track_text",
+                    kind = TrackKind.TEXT,
+                    name = if (rtl) "Urdu AI Caption" else "AI Caption ${idx + 1}",
+                    accentHex = 0xFFA855F7,
+                    startTime = cursor + 0.15f,
+                    duration = (d.duration - 0.3f).coerceAtLeast(1f),
+                    text = TextStyleConfig(
+                        content = d.caption,
+                        font = if (rtl) TextFontOption.URDU_ARABIC else TextFontOption.MONTSERRAT,
+                        fontSizeSp = 21f,
+                        colorHex = 0xFFFFFFFF,
+                        animation = TextAnimation.POP,
+                        rtl = rtl
+                    )
+                )
+            }
+            cursor += d.duration
+        }
+
+        val audioClips = proj.clips.filter { it.kind == TrackKind.AUDIO }
+        mutateProject {
+            it.copy(
+                mediaAssets = it.mediaAssets + extraAssets,
+                clips = newClips + audioClips
+            )
+        }
+        _selectedClipId.value = newClips.firstOrNull()?.id
+        _playheadSec.value = 0f
+        _currentScreen.value = StudioScreen.EDITOR
+        postStatus("Applied AI Auto Edit (${accepted.size} clips)")
+    }
+
+    fun runScriptToVideo(topic: String, language: String, targetDurationSec: Int) {
+        if (topic.isBlank()) {
+            _aiTaskState.value = AiTaskState.Error("Enter a video topic or script first.")
+            return
+        }
+        viewModelScope.launch {
+            _aiTaskState.value = AiTaskState.Loading("Writing scenes & narration with Gemini...")
+            try {
+                val scenes = aiService.generateScriptScenes(topic.trim(), language, targetDurationSec)
+                _scriptScenes.value = scenes
+                _aiTaskState.value = AiTaskState.Success("Generated ${scenes.size} storyboard scenes")
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "Script-to-Video timed out", e)
+                _aiTaskState.value = AiTaskState.Error("AI request timed out. Please retry.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Script-to-Video failed", e)
+                _aiTaskState.value = AiTaskState.Error(e.localizedMessage ?: "Script generation failed.")
+            }
+        }
+    }
+
+    fun applyScriptScenes() {
+        val scenes = _scriptScenes.value
+        val proj = _activeProject.value ?: return
+        if (scenes.isEmpty()) return
+
+        val colors = listOf(0xFF0EA5E9, 0xFF3B82F6, 0xFF6366F1, 0xFF06B6D4, 0xFF10B981, 0xFF8B5CF6)
+        var cursor = proj.clips.filter { it.kind == TrackKind.VIDEO }.maxOfOrNull { it.endTime } ?: 0f
+        val newClips = mutableListOf<TimelineClip>()
+        scenes.forEachIndexed { i, scene ->
+            newClips += TimelineClip(
+                trackId = "track_video",
+                kind = TrackKind.VIDEO,
+                name = "Scene ${scene.sceneNumber}",
+                accentHex = colors[i % colors.size],
+                startTime = cursor,
+                duration = scene.duration,
+                effect = if (i % 2 == 0) EffectPreset.ZOOM_IN else EffectPreset.CINEMATIC,
+                colorFilter = ColorFilterPreset.VIVID,
+                transitionIn = scene.suggestedTransition
+            )
+            if (scene.narration.isNotBlank()) {
+                val rtl = scene.rtl || containsUrduOrArabic(scene.narration)
+                newClips += TimelineClip(
+                    trackId = "track_text",
+                    kind = TrackKind.TEXT,
+                    name = "Scene ${scene.sceneNumber} Caption",
+                    accentHex = 0xFFA855F7,
+                    startTime = cursor + 0.1f,
+                    duration = (scene.duration - 0.2f).coerceAtLeast(1f),
+                    text = TextStyleConfig(
+                        content = scene.narration,
+                        font = if (rtl) TextFontOption.URDU_ARABIC else TextFontOption.SPACE_GROTESK,
+                        fontSizeSp = 20f,
+                        colorHex = if (rtl) 0xFF00D4FF else 0xFFFFFFFF,
+                        animation = TextAnimation.SLIDE_UP,
+                        rtl = rtl
+                    )
+                )
+            }
+            cursor += scene.duration
+        }
+        mutateProject { it.copy(clips = it.clips + newClips) }
+        _selectedClipId.value = newClips.firstOrNull()?.id
+        _currentScreen.value = StudioScreen.EDITOR
+        postStatus("Added ${scenes.size} scenes to timeline")
+    }
+
+    fun runCaptionGenerator(sourceText: String, languageMode: String, attachCurrentFrame: Boolean) {
+        if (sourceText.isBlank()) {
+            _aiTaskState.value = AiTaskState.Error("Enter dialogue text or scene notes to generate captions.")
+            return
+        }
+        val proj = _activeProject.value ?: return
+        viewModelScope.launch {
+            _aiTaskState.value = AiTaskState.Loading("Generating timecoded captions...")
+            try {
+                val frameBmp = if (attachCurrentFrame) {
+                    withContext(Dispatchers.IO) {
+                        val activeClip = proj.clips.firstOrNull {
+                            it.kind == TrackKind.VIDEO && _playheadSec.value in it.startTime..it.endTime
+                        } ?: proj.clips.firstOrNull { it.kind == TrackKind.VIDEO }
+                        val asset = proj.mediaAssets.firstOrNull { it.id == activeClip?.assetId }
+                        VideoExporter.loadFrameBitmap(getApplication(), asset, 0.5f)
+                    }
+                } else null
+                val cues = aiService.generateCaptions(
+                    sourceText = sourceText.trim(),
+                    languageMode = languageMode,
+                    totalDurationSec = proj.totalDurationSec.coerceAtLeast(8f),
+                    frameBitmap = frameBmp
+                )
+                _captionCues.value = cues
+                _aiTaskState.value = AiTaskState.Success("Generated ${cues.size} timecoded captions")
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "Captions timed out", e)
+                _aiTaskState.value = AiTaskState.Error("Caption generation timed out. Please retry.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Captions failed", e)
+                _aiTaskState.value = AiTaskState.Error(e.localizedMessage ?: "Caption generation failed.")
+            }
+        }
+    }
+
+    fun applyCaptionCues() {
+        val cues = _captionCues.value
+        if (cues.isEmpty()) return
+        val newClips = cues.mapIndexed { idx, cue ->
+            TimelineClip(
+                trackId = "track_text",
+                kind = TrackKind.TEXT,
+                name = if (cue.rtl) "UR Caption ${idx + 1}" else "EN Caption ${idx + 1}",
+                accentHex = 0xFFA855F7,
+                startTime = cue.startTime,
+                duration = cue.duration,
+                text = TextStyleConfig(
+                    content = cue.text,
+                    font = if (cue.rtl) TextFontOption.URDU_ARABIC else TextFontOption.MONTSERRAT,
+                    fontSizeSp = 21f,
+                    colorHex = if (cue.rtl) 0xFF00D4FF else 0xFFFFFFFF,
+                    animation = TextAnimation.FADE,
+                    rtl = cue.rtl
+                )
+            )
+        }
+        mutateProject { it.copy(clips = it.clips + newClips) }
+        _selectedClipId.value = newClips.firstOrNull()?.id
+        _currentScreen.value = StudioScreen.EDITOR
+        postStatus("Inserted ${newClips.size} captions onto timeline")
+    }
+
+    // --- Export Studio ---
+    fun openExportSheet() {
+        pausePlayback()
+        _exportState.value = ExportState.Idle
+        _showExportSheet.value = true
+    }
+
+    fun closeExportSheet() {
+        exportJob?.cancel()
+        _showExportSheet.value = false
+    }
+
+    fun exportMp4(resolution: ExportResolution, fps: Int, includeWatermark: Boolean) {
+        val proj = _activeProject.value ?: return
+        exportJob?.cancel()
+        exportJob = viewModelScope.launch {
+            _exportState.value = ExportState.Working(0f, "Initializing H.264 encoder...")
+            try {
+                val file = VideoExporter.exportMp4Video(
+                    context = getApplication(),
+                    project = proj,
+                    resolution = resolution,
+                    fps = fps,
+                    includeWatermark = includeWatermark
+                ) { prog ->
+                    _exportState.value = ExportState.Working(prog, "Encoding MP4 • ${(prog * 100).toInt()}%")
+                }
+                _exportState.value = ExportState.Done(file, "video/mp4", "MP4 video ready (${file.length() / 1024} KB)")
+            } catch (e: CancellationException) {
+                _exportState.value = ExportState.Idle
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "MP4 export failed", e)
+                _exportState.value = ExportState.Error("MP4 render failed: ${e.localizedMessage ?: "Unsupported encoder"}")
+            }
+        }
+    }
+
+    fun exportPngFrame(includeWatermark: Boolean) {
+        val proj = _activeProject.value ?: return
+        viewModelScope.launch {
+            _exportState.value = ExportState.Working(0.5f, "Rendering preview frame...")
+            try {
+                val file = VideoExporter.renderPreviewPng(getApplication(), proj, _playheadSec.value, includeWatermark)
+                _exportState.value = ExportState.Done(file, "image/png", "PNG frame ready (${file.length() / 1024} KB)")
+            } catch (e: Exception) {
+                Log.e(TAG, "PNG export failed", e)
+                _exportState.value = ExportState.Error(e.localizedMessage ?: "PNG export failed")
+            }
+        }
+    }
+
+    fun exportSrt() {
+        val proj = _activeProject.value ?: return
+        val srt = generateSrtContent(proj.clips)
+        if (srt.isBlank()) {
+            _exportState.value = ExportState.Error("No text or caption clips on the timeline to export.")
+            return
+        }
+        viewModelScope.launch {
+            _exportState.value = ExportState.Working(0.6f, "Generating UTF-8 SRT subtitles...")
+            try {
+                val file = VideoExporter.exportSrtFile(getApplication(), proj.name, srt)
+                _exportState.value = ExportState.Done(file, "application/x-subrip", "SRT subtitles ready (${file.name})")
+            } catch (e: Exception) {
+                Log.e(TAG, "SRT export failed", e)
+                _exportState.value = ExportState.Error(e.localizedMessage ?: "SRT export failed")
+            }
+        }
+    }
+
+    fun exportProjectJson() {
+        val proj = _activeProject.value ?: return
+        viewModelScope.launch {
+            _exportState.value = ExportState.Working(0.7f, "Packaging project bundle...")
+            try {
+                val json = ProjectJsonCodec.encodeProject(proj)
+                val file = VideoExporter.exportJsonFile(getApplication(), proj.name, json)
+                _exportState.value = ExportState.Done(file, "application/json", "Project bundle ready (${file.name})")
+            } catch (e: Exception) {
+                Log.e(TAG, "JSON export failed", e)
+                _exportState.value = ExportState.Error(e.localizedMessage ?: "Project export failed")
+            }
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        pausePlayback()
+        exportJob?.cancel()
+    }
+}
