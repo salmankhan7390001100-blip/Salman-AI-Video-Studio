@@ -1,15 +1,9 @@
 package com.example.ui.components
 
 import android.content.Context
-import android.graphics.Matrix
-import android.graphics.SurfaceTexture
-import android.media.MediaPlayer
+import android.graphics.Color as AndroidColor
 import android.net.Uri
-import android.os.Build
-import android.view.Surface
-import android.view.TextureView
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
+import androidx.annotation.OptIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -17,25 +11,34 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.MovieCreation
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -43,7 +46,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -64,9 +66,22 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.Effect
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.RgbMatrix
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
-import com.example.R
+import com.example.audio.computeFadeGain
 import com.example.model.ClipFitMode
+import com.example.model.ColorFilterPreset
 import com.example.model.EffectPreset
 import com.example.model.MaskShape
 import com.example.model.MediaAsset
@@ -82,18 +97,98 @@ import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.MontserratFontFamily
 import com.example.ui.theme.SpaceGroteskFontFamily
 import com.example.ui.theme.StudioBorder
+import com.example.ui.theme.StudioError
 import com.example.ui.theme.StudioNeon
 import com.example.ui.theme.StudioPanel
 import com.example.ui.theme.StudioTextMuted
 import com.example.ui.theme.StudioTextSecondary
 import com.example.ui.theme.UrduArabicFontFamily
+import com.example.utils.buildAndroidColorFilter
 import com.example.utils.buildComposeColorFilter
+import com.example.utils.effectiveAdjustments
 import com.example.utils.evaluateKeyframes
+import kotlinx.coroutines.delay
+import java.io.File
 import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
+@OptIn(UnstableApi::class)
+private fun createLiveRgbMatrixEffect(clip: TimelineClip): RgbMatrix {
+    val effAdj = effectiveAdjustments(clip)
+    val cm = buildAndroidColorFilter(clip.colorFilter, effAdj).array
+    val gl = floatArrayOf(
+        cm[0], cm[5], cm[10], 0f,
+        cm[1], cm[6], cm[11], 0f,
+        cm[2], cm[7], cm[12], 0f,
+        cm[4] / 255f, cm[9] / 255f, cm[14] / 255f, 1f
+    )
+    return object : RgbMatrix {
+        override fun getMatrix(presentationTimeUs: Long, useHdr: Boolean): FloatArray = gl
+    }
+}
+
+private fun clipNeedsVideoEffects(clip: TimelineClip): Boolean {
+    if (clip.hdEnhanced) return true
+    if (clip.colorFilter != ColorFilterPreset.NONE) return true
+    val a = clip.adjustments
+    return abs(a.brightness) > 0.01f ||
+        abs(a.contrast - 1f) > 0.01f ||
+        abs(a.saturation - 1f) > 0.01f ||
+        abs(a.exposure) > 0.01f ||
+        abs(a.temperature) > 0.01f
+}
+
+private fun buildVideoEffectKey(clip: TimelineClip?): String {
+    if (clip == null || !clipNeedsVideoEffects(clip)) return "NONE"
+    val a = effectiveAdjustments(clip)
+    return "${clip.hdEnhanced}_${clip.colorFilter.name}_${(a.brightness * 100).roundToInt()}_${(a.contrast * 100).roundToInt()}_${(a.saturation * 100).roundToInt()}_${(a.exposure * 100).roundToInt()}_${(a.temperature * 100).roundToInt()}"
+}
+
+private fun buildClipEffectiveVolume(clip: TimelineClip, trackMuted: Boolean, localT: Float): Float {
+    if (trackMuted || clip.muted || clip.volume <= 0.001f) return 0f
+    val fade = computeFadeGain(localT, clip.duration, clip.fadeIn, clip.fadeOut)
+    return (clip.volume * fade).coerceIn(0f, 1f)
+}
+
+private fun buildVideoExoPlayer(context: Context): ExoPlayer {
+    val audioAttrs = AudioAttributes.Builder()
+        .setUsage(C.USAGE_MEDIA)
+        .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+        .build()
+    return ExoPlayer.Builder(context)
+        .build()
+        .apply {
+            setAudioAttributes(audioAttrs, /* handleAudioFocus= */ true)
+            trackSelectionParameters = trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, false)
+                .build()
+            volume = 1f
+            repeatMode = Player.REPEAT_MODE_OFF
+        }
+}
+
+private fun buildAudioTrackExoPlayer(context: Context): ExoPlayer {
+    val audioAttrs = AudioAttributes.Builder()
+        .setUsage(C.USAGE_MEDIA)
+        .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+        .build()
+    return ExoPlayer.Builder(context)
+        .build()
+        .apply {
+            // Do not steal audio focus from main video ExoPlayer so original + added audio play together
+            setAudioAttributes(audioAttrs, /* handleAudioFocus= */ false)
+            trackSelectionParameters = trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                .build()
+            volume = 1f
+            repeatMode = Player.REPEAT_MODE_OFF
+        }
+}
+
+@OptIn(UnstableApi::class)
 @Composable
 fun PreviewStage(
     project: VideoProject,
@@ -101,9 +196,13 @@ fun PreviewStage(
     isPlaying: Boolean,
     selectedClipId: String?,
     onSelectClip: (String) -> Unit,
+    onPlaybackTimeSync: (sec: Float, reachedEnd: Boolean) -> Unit,
+    onDisableHdOnError: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val ratio = project.settings.aspectRatio.ratio
+
     val visibleTrackIds = remember(project.tracks) {
         project.tracks.filterNot { it.hidden }.map { it.id }.toSet()
     }
@@ -111,24 +210,262 @@ fun PreviewStage(
         project.tracks.filter { (it.kind == TrackKind.VIDEO || it.kind == TrackKind.OVERLAY) && !it.hidden }
             .map { it.id }.toSet()
     }
+    val videoTrackMuted = remember(project.tracks) {
+        project.tracks.firstOrNull { it.kind == TrackKind.VIDEO }?.muted ?: false
+    }
+    val unmutedAudioTrackIds = remember(project.tracks) {
+        project.tracks.filter { it.kind == TrackKind.AUDIO && !it.muted }.map { it.id }.toSet()
+    }
+
     val lastVideoEnd = remember(project.clips) {
         project.clips.filter { it.kind == TrackKind.VIDEO }.maxOfOrNull { it.endTime } ?: -1f
     }
-    val activeVisualClips = project.clips
+
+    val activeMainClip = project.clips
+        .filter { it.kind == TrackKind.VIDEO && it.trackId in visualTrackIds }
+        .firstOrNull {
+            playheadSec >= it.startTime &&
+                (playheadSec < it.endTime || (lastVideoEnd > 0f && abs(it.endTime - lastVideoEnd) < 0.005f && playheadSec <= lastVideoEnd + 0.05f))
+        }
+    val activeMainAsset = activeMainClip?.let { c -> project.mediaAssets.firstOrNull { it.id == c.assetId } }
+    val isRealVideoActive = activeMainClip != null &&
+        activeMainAsset != null &&
+        activeMainAsset.kind == MediaKind.VIDEO &&
+        activeMainAsset.uriString.isNotBlank()
+
+    val activeOverlayClips = project.clips
         .filter {
-            it.trackId in visualTrackIds &&
+            it.kind == TrackKind.OVERLAY &&
+                it.trackId in visualTrackIds &&
                 playheadSec >= it.startTime &&
-                (playheadSec < it.endTime || (it.kind == TrackKind.VIDEO && lastVideoEnd > 0f && abs(it.endTime - lastVideoEnd) < 0.005f && playheadSec <= lastVideoEnd + 0.02f))
+                playheadSec < it.endTime
         }
         .sortedBy { clip -> project.tracks.firstOrNull { it.id == clip.trackId }?.order ?: 0 }
 
     val activeTextClips = project.clips
-        .filter { it.kind == TrackKind.TEXT && it.trackId in visibleTrackIds && it.text != null && playheadSec >= it.startTime && playheadSec < it.endTime }
+        .filter {
+            it.kind == TrackKind.TEXT &&
+                it.trackId in visibleTrackIds &&
+                it.text != null &&
+                playheadSec >= it.startTime &&
+                playheadSec < it.endTime
+        }
 
-    // Real MediaPlayer playback for imported audio track clips
-    val unmutedAudioTrackIds = remember(project.tracks) {
-        project.tracks.filter { it.kind == TrackKind.AUDIO && !it.muted }.map { it.id }.toSet()
+    // Ordered playlist of ALL real video clips on the main VIDEO track
+    val videoPlaylistEntries = remember(project.clips, project.mediaAssets) {
+        project.clips
+            .filter { it.kind == TrackKind.VIDEO }
+            .sortedBy { it.startTime }
+            .mapNotNull { clip ->
+                val asset = project.mediaAssets.firstOrNull { it.id == clip.assetId }
+                if (asset != null && asset.kind == MediaKind.VIDEO && asset.uriString.isNotBlank()) {
+                    clip to asset
+                } else null
+            }
     }
+    val playlistSignature = remember(videoPlaylistEntries) {
+        videoPlaylistEntries.joinToString("|") { (c, a) ->
+            "${c.id}:${a.uriString}:${(c.sourceStart * 100).roundToInt()}:${(c.sourceDuration * 100).roundToInt()}:${(c.speed * 100).roundToInt()}"
+        }
+    }
+
+    // --- ONE real ExoPlayer for main video playlist + original audio ---
+    val videoPlayer = remember { buildVideoExoPlayer(context.applicationContext) }
+    var videoError by remember { mutableStateOf<String?>(null) }
+    var videoErrorIsEffect by remember { mutableStateOf(false) }
+    var appliedPlaylistSig by remember { mutableStateOf("") }
+    var appliedEffectKey by remember { mutableStateOf("NONE") }
+    var lastPlayerPushedSec by remember { mutableFloatStateOf(-1f) }
+
+    DisposableEffect(videoPlayer) {
+        val listener = object : Player.Listener {
+            override fun onPlayerError(error: PlaybackException) {
+                val codeName = error.errorCodeName
+                videoErrorIsEffect = error.errorCode == PlaybackException.ERROR_CODE_VIDEO_FRAME_PROCESSING_FAILED
+                videoError = "Playback error ($codeName): ${error.localizedMessage ?: "Unable to decode video."}"
+            }
+
+            override fun onRenderedFirstFrame() {
+                videoError = null
+                videoErrorIsEffect = false
+            }
+
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                val entry = mediaItem?.mediaId?.let { id -> videoPlaylistEntries.firstOrNull { it.first.id == id } }
+                if (entry != null) {
+                    val clip = entry.first
+                    videoPlayer.setPlaybackSpeed(clip.speed.coerceIn(0.25f, 3f))
+                    val vol = buildClipEffectiveVolume(clip, videoTrackMuted, 0f)
+                    videoPlayer.volume = vol
+                    videoError = null
+                }
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED && isPlaying) {
+                    val total = project.totalDurationSec
+                    lastPlayerPushedSec = total
+                    onPlaybackTimeSync(total, true)
+                }
+            }
+        }
+        videoPlayer.addListener(listener)
+        onDispose {
+            videoPlayer.removeListener(listener)
+            videoPlayer.release()
+        }
+    }
+
+    // Rebuild playlist whenever clips/URIs/trims change
+    LaunchedEffect(playlistSignature) {
+        if (videoPlaylistEntries.isEmpty()) {
+            appliedPlaylistSig = playlistSignature
+            videoPlayer.clearMediaItems()
+            videoError = null
+            return@LaunchedEffect
+        }
+        // Verify local files exist before loading so user gets a clear message instead of black screen
+        val missingClip = videoPlaylistEntries.firstOrNull { (_, asset) ->
+            val u = Uri.parse(asset.uriString)
+            u.scheme == "file" && !u.path.isNullOrBlank() && !File(u.path!!).exists()
+        }
+        if (missingClip != null) {
+            videoErrorIsEffect = false
+            videoError = "Video file missing for \"${missingClip.first.name}\". Please re-import it from Gallery."
+            return@LaunchedEffect
+        }
+
+        val items = videoPlaylistEntries.map { (clip, asset) ->
+            val uri = Uri.parse(asset.uriString)
+            val builder = MediaItem.Builder()
+                .setMediaId(clip.id)
+                .setUri(uri)
+            val startMs = (clip.sourceStart.coerceAtLeast(0f) * 1000f).toLong()
+            val endMs = ((clip.sourceStart + clip.sourceDuration.coerceAtLeast(0.4f)) * 1000f).toLong()
+            val assetDurMs = (asset.durationSec * 1000f).toLong()
+            if (startMs > 50L || (assetDurMs > 0L && endMs < assetDurMs - 150L)) {
+                builder.setClippingConfiguration(
+                    MediaItem.ClippingConfiguration.Builder()
+                        .setStartPositionMs(startMs)
+                        .setEndPositionMs(endMs.coerceAtLeast(startMs + 250L))
+                        .build()
+                )
+            }
+            builder.build()
+        }
+
+        val targetIdx = activeMainClip?.let { active ->
+            videoPlaylistEntries.indexOfFirst { it.first.id == active.id }
+        }?.takeIf { it >= 0 } ?: 0
+        val targetEntry = videoPlaylistEntries[targetIdx]
+        val localMs = ((playheadSec - targetEntry.first.startTime).coerceAtLeast(0f) * targetEntry.first.speed * 1000f).toLong()
+
+        appliedPlaylistSig = playlistSignature
+        videoError = null
+        videoPlayer.setMediaItems(items, targetIdx, localMs)
+        videoPlayer.setPlaybackSpeed(targetEntry.first.speed.coerceIn(0.25f, 3f))
+        videoPlayer.volume = buildClipEffectiveVolume(
+            targetEntry.first,
+            videoTrackMuted,
+            (playheadSec - targetEntry.first.startTime).coerceAtLeast(0f)
+        )
+        videoPlayer.prepare()
+    }
+
+    // Apply GPU RgbMatrix effect ONLY when HD Enhance or a custom color filter/adjustment is active
+    val desiredEffectKey = buildVideoEffectKey(if (isRealVideoActive) activeMainClip else null)
+    LaunchedEffect(desiredEffectKey, isRealVideoActive) {
+        if (!isRealVideoActive || videoPlaylistEntries.isEmpty()) return@LaunchedEffect
+        if (desiredEffectKey == appliedEffectKey) return@LaunchedEffect
+        val clip = activeMainClip ?: return@LaunchedEffect
+        appliedEffectKey = desiredEffectKey
+        val savedIdx = videoPlayer.currentMediaItemIndex.coerceAtLeast(0)
+        val savedPos = videoPlayer.currentPosition.coerceAtLeast(0L)
+        val wasPlaying = videoPlayer.playWhenReady
+
+        val effects: List<Effect> = if (desiredEffectKey == "NONE") {
+            emptyList()
+        } else {
+            listOf(createLiveRgbMatrixEffect(clip))
+        }
+        runCatching {
+            videoPlayer.setVideoEffects(effects)
+            videoPlayer.prepare()
+            videoPlayer.seekTo(savedIdx, savedPos)
+            videoPlayer.playWhenReady = wasPlaying
+        }.onFailure { err ->
+            videoErrorIsEffect = true
+            videoError = "HD/Filter shader error: ${err.localizedMessage ?: "Unsupported on this GPU."}"
+        }
+    }
+
+    // Play / Pause synchronization
+    LaunchedEffect(isPlaying, isRealVideoActive, videoPlaylistEntries.size) {
+        if (isRealVideoActive && videoPlaylistEntries.isNotEmpty()) {
+            videoPlayer.playWhenReady = isPlaying
+            if (isPlaying) {
+                activeMainClip?.let { clip ->
+                    val localT = (playheadSec - clip.startTime).coerceAtLeast(0f)
+                    videoPlayer.volume = buildClipEffectiveVolume(clip, videoTrackMuted, localT)
+                    videoPlayer.setPlaybackSpeed(clip.speed.coerceIn(0.25f, 3f))
+                }
+                videoPlayer.play()
+            } else {
+                videoPlayer.pause()
+            }
+        } else {
+            videoPlayer.playWhenReady = false
+            videoPlayer.pause()
+        }
+    }
+
+    // Sync timeline scrubbing -> ExoPlayer exact frame (skipped when playhead came from ExoPlayer itself!)
+    LaunchedEffect(playheadSec, isPlaying, isRealVideoActive, appliedPlaylistSig, videoTrackMuted, activeMainClip?.volume, activeMainClip?.muted, activeMainClip?.fadeIn, activeMainClip?.fadeOut, activeMainClip?.speed) {
+        if (!isRealVideoActive || videoPlaylistEntries.isEmpty() || appliedPlaylistSig != playlistSignature) return@LaunchedEffect
+        val clip = activeMainClip ?: return@LaunchedEffect
+        val idx = videoPlaylistEntries.indexOfFirst { it.first.id == clip.id }
+        if (idx < 0) return@LaunchedEffect
+
+        val localT = (playheadSec - clip.startTime).coerceAtLeast(0f)
+        videoPlayer.volume = buildClipEffectiveVolume(clip, videoTrackMuted, localT)
+        videoPlayer.setPlaybackSpeed(clip.speed.coerceIn(0.25f, 3f))
+
+        val isSelfUpdate = isPlaying && abs(playheadSec - lastPlayerPushedSec) < 0.14f
+        if (isSelfUpdate) return@LaunchedEffect
+
+        val targetLocalMs = (localT * clip.speed * 1000f).toLong().coerceAtLeast(0L)
+        val sameIndex = videoPlayer.currentMediaItemIndex == idx
+        val posDiff = abs(videoPlayer.currentPosition - targetLocalMs)
+        val threshold = if (isPlaying) 320L else 25L
+
+        if (!sameIndex || posDiff > threshold) {
+            videoPlayer.setSeekParameters(if (isPlaying) SeekParameters.CLOSEST_SYNC else SeekParameters.EXACT)
+            videoPlayer.seekTo(idx, targetLocalMs)
+            lastPlayerPushedSec = playheadSec
+        }
+    }
+
+    // Real ExoPlayer clock -> Timeline playhead during active video playback
+    LaunchedEffect(isPlaying, isRealVideoActive, videoPlaylistEntries, videoTrackMuted) {
+        if (!isPlaying || !isRealVideoActive || videoPlaylistEntries.isEmpty()) return@LaunchedEffect
+        while (isPlaying) {
+            val idx = videoPlayer.currentMediaItemIndex
+            val entry = videoPlaylistEntries.getOrNull(idx)
+            if (entry != null) {
+                val clip = entry.first
+                val localSec = (videoPlayer.currentPosition.coerceAtLeast(0L) / 1000f) / clip.speed.coerceAtLeast(0.25f)
+                val timelineSec = (clip.startTime + localSec).coerceIn(clip.startTime, clip.endTime + 0.05f)
+                videoPlayer.volume = buildClipEffectiveVolume(clip, videoTrackMuted, localSec)
+                lastPlayerPushedSec = timelineSec
+                val ended = videoPlayer.playbackState == Player.STATE_ENDED
+                onPlaybackTimeSync(timelineSec, ended)
+                if (ended) break
+            }
+            delay(33L)
+        }
+    }
+
+    // --- Second real ExoPlayer for Audio Track (Music / SFX / Extracted Video Audio) ---
     val activeAudioClip = project.clips.firstOrNull {
         it.kind == TrackKind.AUDIO &&
             it.trackId in unmutedAudioTrackIds &&
@@ -139,76 +476,71 @@ fun PreviewStage(
     val activeAudioAsset = remember(activeAudioClip?.assetId, project.mediaAssets) {
         project.mediaAssets.firstOrNull { it.id == activeAudioClip?.assetId && it.uriString.isNotBlank() }
     }
-    val audioContext = LocalContext.current.applicationContext
-    val mediaPlayerRef = androidx.compose.runtime.remember {
-        androidx.compose.runtime.mutableStateOf<Triple<String, MediaPlayer, Boolean>?>(null)
+    val audioPlayer = remember { buildAudioTrackExoPlayer(context.applicationContext) }
+    var loadedAudioUri by remember { mutableStateOf("") }
+
+    DisposableEffect(audioPlayer) {
+        onDispose { audioPlayer.release() }
     }
-    androidx.compose.runtime.DisposableEffect(activeAudioAsset?.uriString) {
+
+    LaunchedEffect(activeAudioAsset?.uriString, activeAudioClip?.sourceStart, activeAudioClip?.sourceDuration) {
+        val clip = activeAudioClip
         val uriStr = activeAudioAsset?.uriString
-        var disposed = false
-        var localPlayer: MediaPlayer? = null
-        if (!uriStr.isNullOrBlank()) {
-            val player = runCatching {
-                MediaPlayer().apply {
-                    val uri = Uri.parse(uriStr)
-                    if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
-                        setDataSource(uri.path)
-                    } else {
-                        setDataSource(audioContext, uri)
-                    }
-                    setOnErrorListener { _, _, _ ->
-                        mediaPlayerRef.value = mediaPlayerRef.value?.takeUnless { it.first == uriStr }
-                        true
-                    }
-                    setOnPreparedListener { mp ->
-                        if (disposed) {
-                            runCatching { mp.release() }
-                            return@setOnPreparedListener
-                        }
-                        mediaPlayerRef.value = Triple(uriStr, mp, true)
-                    }
-                    prepareAsync()
-                }
-            }.getOrNull()
-            if (player != null) {
-                localPlayer = player
-                mediaPlayerRef.value = Triple(uriStr, player, false)
-            }
+        if (clip == null || uriStr.isNullOrBlank()) {
+            loadedAudioUri = ""
+            audioPlayer.pause()
+            audioPlayer.clearMediaItems()
+            return@LaunchedEffect
         }
-        onDispose {
-            disposed = true
-            val mp = localPlayer ?: mediaPlayerRef.value?.second
-            if (mp != null) {
-                runCatching { if (mp.isPlaying) mp.stop() }
-                runCatching { mp.reset() }
-                runCatching { mp.release() }
+        val sig = "$uriStr:${(clip.sourceStart * 100).roundToInt()}:${(clip.sourceDuration * 100).roundToInt()}"
+        if (loadedAudioUri != sig) {
+            loadedAudioUri = sig
+            val builder = MediaItem.Builder().setUri(Uri.parse(uriStr))
+            val startMs = (clip.sourceStart.coerceAtLeast(0f) * 1000f).toLong()
+            val endMs = ((clip.sourceStart + clip.sourceDuration.coerceAtLeast(0.2f)) * 1000f).toLong()
+            if (startMs > 50L || (activeAudioAsset.durationSec > 0f && endMs < (activeAudioAsset.durationSec * 1000f).toLong() - 150L)) {
+                builder.setClippingConfiguration(
+                    MediaItem.ClippingConfiguration.Builder()
+                        .setStartPositionMs(startMs)
+                        .setEndPositionMs(endMs.coerceAtLeast(startMs + 200L))
+                        .build()
+                )
             }
-            mediaPlayerRef.value = null
+            val localMs = ((playheadSec - clip.startTime).coerceAtLeast(0f) * clip.speed * 1000f).toLong()
+            audioPlayer.setMediaItem(builder.build(), localMs)
+            audioPlayer.prepare()
         }
     }
-    androidx.compose.runtime.LaunchedEffect(isPlaying, activeAudioClip?.id, (playheadSec * 2f).roundToInt(), activeAudioClip?.volume) {
-        val entry = mediaPlayerRef.value ?: return@LaunchedEffect
-        if (!entry.third) return@LaunchedEffect
-        val mp = entry.second
-        val clip = activeAudioClip ?: return@LaunchedEffect
-        val targetMs = ((clip.sourceStart + (playheadSec - clip.startTime) * clip.speed) * 1000f).roundToInt().coerceAtLeast(0)
-        val vol = clip.volume.coerceIn(0f, 1f)
-        runCatching { mp.setVolume(vol, vol) }
+
+    LaunchedEffect(isPlaying, activeAudioClip?.id, (playheadSec * 4f).roundToInt(), activeAudioClip?.volume, activeAudioClip?.muted, activeAudioClip?.fadeIn, activeAudioClip?.fadeOut, loadedAudioUri) {
+        val clip = activeAudioClip
+        if (clip == null || loadedAudioUri.isBlank()) {
+            audioPlayer.playWhenReady = false
+            audioPlayer.pause()
+            return@LaunchedEffect
+        }
+        val localT = (playheadSec - clip.startTime).coerceAtLeast(0f)
+        val gain = buildClipEffectiveVolume(clip, trackMuted = false, localT = localT)
+        audioPlayer.volume = gain
+        audioPlayer.setPlaybackSpeed(clip.speed.coerceIn(0.25f, 3f))
+
+        val targetMs = (localT * clip.speed * 1000f).toLong().coerceAtLeast(0L)
         if (isPlaying) {
-            val currentPos = runCatching { mp.currentPosition }.getOrDefault(0)
-            if (abs(currentPos - targetMs) > 650) {
-                runCatching { mp.seekTo(targetMs) }
+            if (abs(audioPlayer.currentPosition - targetMs) > 450L) {
+                audioPlayer.seekTo(targetMs)
             }
-            if (!runCatching { mp.isPlaying }.getOrDefault(false)) {
-                runCatching { mp.start() }
-            }
+            audioPlayer.playWhenReady = true
+            audioPlayer.play()
         } else {
-            if (runCatching { mp.isPlaying }.getOrDefault(false)) {
-                runCatching { mp.pause() }
+            audioPlayer.playWhenReady = false
+            audioPlayer.pause()
+            if (abs(audioPlayer.currentPosition - targetMs) > 120L) {
+                audioPlayer.seekTo(targetMs)
             }
         }
     }
 
+    // --- UI Stage Layout ---
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
@@ -226,64 +558,131 @@ fun PreviewStage(
             modifier = Modifier
                 .size(width = previewW, height = previewH)
                 .clip(RoundedCornerShape(10.dp))
-                .background(Color(project.settings.backgroundColorHex))
                 .border(1.dp, StudioBorder, RoundedCornerShape(10.dp))
         ) {
             val stageWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
             val stageHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
 
-            if (activeVisualClips.isEmpty()) {
-                // Atmospheric dark canvas empty state
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.radialGradient(
-                                colors = listOf(Color(0xFF0F2540), Color(0xFF060913)),
-                                center = Offset(stageWidthPx * 0.5f, stageHeightPx * 0.4f),
-                                radius = stageWidthPx * 0.9f
+            // LAYER 1: Real ExoPlayer PlayerView (SurfaceView) — ALWAYS unobstructed when a video clip is active
+            AndroidView(
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        useController = false
+                        setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
+                        setKeepContentOnPlayerReset(true)
+                        setShutterBackgroundColor(AndroidColor.TRANSPARENT)
+                        setBackgroundColor(AndroidColor.TRANSPARENT)
+                        resizeMode = if (activeMainClip?.fitMode == ClipFitMode.FIT) {
+                            AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        } else {
+                            AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                        }
+                        player = videoPlayer
+                        visibility = if (isRealVideoActive) android.view.View.VISIBLE else android.view.View.INVISIBLE
+                        setOnClickListener { activeMainClip?.let { onSelectClip(it.id) } }
+                    }
+                },
+                update = { pv ->
+                    if (pv.player !== videoPlayer) pv.player = videoPlayer
+                    val desiredResize = if (activeMainClip?.fitMode == ClipFitMode.FIT) {
+                        AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    } else {
+                        AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                    }
+                    if (pv.resizeMode != desiredResize) {
+                        pv.resizeMode = desiredResize
+                    }
+                    val targetVis = if (isRealVideoActive) android.view.View.VISIBLE else android.view.View.INVISIBLE
+                    if (pv.visibility != targetVis) {
+                        pv.visibility = targetVis
+                    }
+                    pv.setOnClickListener { activeMainClip?.let { onSelectClip(it.id) } }
+                },
+                onRelease = { pv ->
+                    pv.player = null
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+
+            // LAYER 2: Image / Demo storyboard / Empty state (drawn ONLY when NOT showing a real video!)
+            if (!isRealVideoActive) {
+                if (activeMainClip == null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.radialGradient(
+                                    colors = listOf(Color(0xFF0F2540), Color(project.settings.backgroundColorHex)),
+                                    center = Offset(stageWidthPx * 0.5f, stageHeightPx * 0.4f),
+                                    radius = stageWidthPx * 0.9f
+                                )
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(
+                                imageVector = Icons.Rounded.MovieCreation,
+                                contentDescription = null,
+                                tint = StudioNeon.copy(alpha = 0.55f),
+                                modifier = Modifier.size(34.dp)
                             )
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(
-                            imageVector = Icons.Rounded.MovieCreation,
-                            contentDescription = null,
-                            tint = StudioNeon.copy(alpha = 0.55f),
-                            modifier = Modifier.size(34.dp)
-                        )
-                        Text(
-                            text = if (project.clips.isEmpty()) "Import media or launch AI Studio" else "No clip at playhead",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = StudioTextMuted,
-                            modifier = Modifier.padding(top = 6.dp)
-                        )
+                            Text(
+                                text = if (project.clips.isEmpty()) "Import media or launch AI Studio" else "No clip at playhead",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = StudioTextMuted,
+                                modifier = Modifier.padding(top = 6.dp)
+                            )
+                        }
                     }
-                }
-            } else {
-                activeVisualClips.forEach { clip ->
-                    val asset = project.mediaAssets.firstOrNull { it.id == clip.assetId }
-                    // Key by trackId so the TextureView & Surface stay alive across consecutive clips
-                    key(clip.trackId) {
-                        LiveVisualClipLayer(
-                            clip = clip,
-                            asset = asset,
-                            playheadSec = playheadSec,
-                            isPlaying = isPlaying,
-                            stageWidthPx = stageWidthPx,
-                            stageHeightPx = stageHeightPx,
-                            onClick = { onSelectClip(clip.id) }
-                        )
-                    }
+                } else {
+                    LiveImageOrCardLayer(
+                        clip = activeMainClip,
+                        asset = activeMainAsset,
+                        playheadSec = playheadSec,
+                        stageWidthPx = stageWidthPx,
+                        stageHeightPx = stageHeightPx,
+                        onClick = { onSelectClip(activeMainClip.id) }
+                    )
                 }
             }
 
-            // Active captions / Urdu RTL overlays
+            // LAYER 3: Overlay track images/cards (transparent background)
+            activeOverlayClips.forEach { overlayClip ->
+                val ovAsset = project.mediaAssets.firstOrNull { it.id == overlayClip.assetId }
+                if (ovAsset != null && ovAsset.kind != MediaKind.VIDEO) {
+                    LiveImageOrCardLayer(
+                        clip = overlayClip,
+                        asset = ovAsset,
+                        playheadSec = playheadSec,
+                        stageWidthPx = stageWidthPx,
+                        stageHeightPx = stageHeightPx,
+                        onClick = { onSelectClip(overlayClip.id) }
+                    )
+                }
+            }
+
+            // LAYER 4: Subtle HD badge when Enhance HD is enabled on the active clip
+            if (activeMainClip?.hdEnhanced == true) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(8.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color(0x99060913))
+                        .border(1.dp, StudioNeon.copy(alpha = 0.8f), RoundedCornerShape(6.dp))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Rounded.AutoFixHigh, contentDescription = "HD Enhanced", tint = StudioNeon, modifier = Modifier.size(12.dp))
+                    Spacer(modifier = Modifier.width(3.dp))
+                    Text("HD+", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = StudioNeon)
+                }
+            }
+
+            // LAYER 5: Active captions / Urdu RTL overlays (transparent background outside pill)
             activeTextClips.forEach { clip ->
                 val textConfig = clip.text ?: return@forEach
                 val localT = (playheadSec - clip.startTime).coerceAtLeast(0f)
-                val progress = (localT / clip.duration.coerceAtLeast(0.1f)).coerceIn(0f, 1f)
 
                 val fontFam = when (textConfig.font) {
                     TextFontOption.SPACE_GROTESK -> SpaceGroteskFontFamily
@@ -355,7 +754,7 @@ fun PreviewStage(
                 }
             }
 
-            // STV Brand Logo Watermark Overlay
+            // LAYER 6: STV Brand Watermark Overlay (transparent background, above video surface)
             if (project.branding.enabled) {
                 val b = project.branding
                 Box(
@@ -381,16 +780,64 @@ fun PreviewStage(
                     )
                 }
             }
+
+            // LAYER 7: Real decode error banner (never silent black screen)
+            if (videoError != null && isRealVideoActive) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(16.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xE6101624))
+                        .border(1.dp, StudioError.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
+                        .padding(14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(Icons.Rounded.ErrorOutline, contentDescription = "Playback error", tint = StudioError, modifier = Modifier.size(28.dp))
+                    Text(
+                        text = videoError ?: "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White,
+                        textAlign = TextAlign.Center
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (videoErrorIsEffect && activeMainClip != null) {
+                            TextButton(
+                                onClick = {
+                                    videoError = null
+                                    videoErrorIsEffect = false
+                                    appliedEffectKey = "NONE"
+                                    onDisableHdOnError(activeMainClip.id)
+                                },
+                                colors = ButtonDefaults.textButtonColors(contentColor = StudioNeon)
+                            ) {
+                                Text("Turn Off HD")
+                            }
+                        }
+                        TextButton(
+                            onClick = {
+                                videoError = null
+                                videoPlayer.prepare()
+                            },
+                            colors = ButtonDefaults.textButtonColors(contentColor = StudioNeon)
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Retry")
+                        }
+                    }
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun LiveVisualClipLayer(
+private fun LiveImageOrCardLayer(
     clip: TimelineClip,
     asset: MediaAsset?,
     playheadSec: Float,
-    isPlaying: Boolean,
     stageWidthPx: Float,
     stageHeightPx: Float,
     onClick: () -> Unit
@@ -399,7 +846,6 @@ private fun LiveVisualClipLayer(
     val localT = (playheadSec - clip.startTime).coerceAtLeast(0f)
     val progress = (localT / clip.duration.coerceAtLeast(0.1f)).coerceIn(0f, 1f)
 
-    // Evaluate keyframed parameters
     val kfScale = evaluateKeyframes(clip.keyframes.scale, localT, clip.transform.scale)
     val kfRot = evaluateKeyframes(clip.keyframes.rotation, localT, clip.transform.rotation)
     val kfX = evaluateKeyframes(clip.keyframes.x, localT, clip.transform.x)
@@ -440,11 +886,12 @@ private fun LiveVisualClipLayer(
         MaskShape.HEART -> HeartMaskShape
     }
 
-    val colorFilter: ColorFilter = remember(clip.colorFilter, clip.adjustments) {
-        buildComposeColorFilter(clip.colorFilter, clip.adjustments)
+    val colorFilter: ColorFilter = remember(clip.colorFilter, clip.adjustments, clip.hdEnhanced) {
+        buildComposeColorFilter(clip.colorFilter, effectiveAdjustments(clip))
     }
 
     val blurDp = if (clip.effect == EffectPreset.BLUR) (clip.adjustments.blur + 6f * clip.effectIntensity) else clip.adjustments.blur
+    val contentScale = if (clip.fitMode == ClipFitMode.FILL) ContentScale.Crop else ContentScale.Fit
 
     Box(
         modifier = Modifier
@@ -466,7 +913,6 @@ private fun LiveVisualClipLayer(
                 }
                 .then(if (blurDp > 0.4f) Modifier.blur(blurDp.dp) else Modifier)
         ) {
-            val contentScale = if (clip.fitMode == ClipFitMode.FILL) ContentScale.Crop else ContentScale.Fit
             when {
                 asset != null && !asset.drawableResName.isNullOrBlank() -> {
                     val resId = remember(asset.drawableResName) {
@@ -485,62 +931,6 @@ private fun LiveVisualClipLayer(
                         )
                     }
                 }
-                asset != null && asset.kind == MediaKind.VIDEO && asset.uriString.isNotBlank() -> {
-                    val videoUri = remember(asset.uriString) { Uri.parse(asset.uriString) }
-                    val targetMs = ((clip.sourceStart + localT * clip.speed) * 1000f).roundToInt().coerceAtLeast(0)
-                    val vol = if (clip.muted) 0f else clip.volume.coerceIn(0f, 1f)
-
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clipToBounds(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        AndroidView(
-                            factory = { ctx ->
-                                TextureView(ctx).apply {
-                                    isOpaque = false
-                                    val controller = TextureVideoPlayerController(this, ctx.applicationContext)
-                                    tag = controller
-                                    surfaceTextureListener = controller
-                                    controller.updateSourceAndPlayback(
-                                        uri = videoUri,
-                                        uriString = asset.uriString,
-                                        fallbackWidth = asset.width,
-                                        fallbackHeight = asset.height,
-                                        targetMs = targetMs,
-                                        shouldPlay = isPlaying,
-                                        volume = vol,
-                                        fitMode = clip.fitMode
-                                    )
-                                }
-                            },
-                            update = { tv ->
-                                val controller = (tv.tag as? TextureVideoPlayerController)
-                                    ?: TextureVideoPlayerController(tv, tv.context.applicationContext).also {
-                                        tv.tag = it
-                                        tv.surfaceTextureListener = it
-                                    }
-                                controller.updateSourceAndPlayback(
-                                    uri = videoUri,
-                                    uriString = asset.uriString,
-                                    fallbackWidth = asset.width,
-                                    fallbackHeight = asset.height,
-                                    targetMs = targetMs,
-                                    shouldPlay = isPlaying,
-                                    volume = vol,
-                                    fitMode = clip.fitMode
-                                )
-                            },
-                            onRelease = { tv ->
-                                tv.surfaceTextureListener = null
-                                (tv.tag as? TextureVideoPlayerController)?.releaseAll()
-                                tv.tag = null
-                            },
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-                }
                 asset != null && asset.uriString.isNotBlank() -> {
                     AsyncImage(
                         model = Uri.parse(asset.uriString),
@@ -551,7 +941,6 @@ private fun LiveVisualClipLayer(
                     )
                 }
                 else -> {
-                    // Rich gradient card for Script-to-Video storyboard scenes
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -583,7 +972,6 @@ private fun LiveVisualClipLayer(
                 }
             }
 
-            // Neon glow overlay effect
             if (clip.effect == EffectPreset.GLOW) {
                 Box(
                     modifier = Modifier
@@ -600,7 +988,6 @@ private fun LiveVisualClipLayer(
             }
         }
 
-        // Cinematic letterbox bars
         if (clip.effect == EffectPreset.CINEMATIC) {
             Box(
                 modifier = Modifier
@@ -619,278 +1006,3 @@ private fun LiveVisualClipLayer(
         }
     }
 }
-
-/**
- * Manages a TextureView + explicit Surface + MediaPlayer lifecycle so that:
- * 1) Consecutive clips on the same video track reuse the same SurfaceTexture without flicker.
- * 2) MediaPlayer is always detached (setSurface(null)) and released BEFORE its Surface is freed,
- *    preventing "freeAllBuffers: buffers were freed while being dequeued" and
- *    "getSlotFromBufferLocked: unknown buffer: 0x0" errors.
- * 3) Fit/Fill scaling is applied via TextureView's Matrix transform with zero distortion.
- */
-private class TextureVideoPlayerController(
-    private val textureView: TextureView,
-    private val appContext: Context
-) : TextureView.SurfaceTextureListener {
-
-    private var surface: Surface? = null
-    private var viewWidth: Int = 0
-    private var viewHeight: Int = 0
-
-    private var mediaPlayer: MediaPlayer? = null
-    private var generation: Int = 0
-    private var loadedUri: String = ""
-    private var pendingUri: Uri? = null
-    private var prepared: Boolean = false
-    private var isStarted: Boolean = false
-
-    private var naturalWidth: Int = 1
-    private var naturalHeight: Int = 1
-    private var fitMode: ClipFitMode = ClipFitMode.FILL
-
-    private var pendingSeekMs: Int = 0
-    private var pendingPlay: Boolean = false
-    private var pendingVolume: Float = 1f
-    private var lastSeekTargetMs: Int = -1
-    private var lastAppliedMatrixKey: String = ""
-
-    override fun onSurfaceTextureAvailable(surfaceTexture: SurfaceTexture, width: Int, height: Int) {
-        viewWidth = width
-        viewHeight = height
-        replaceSurface(Surface(surfaceTexture))
-        applyTransform(force = true)
-
-        val uri = pendingUri
-        if (uri != null && loadedUri.isNotBlank() && mediaPlayer == null) {
-            createAndPreparePlayer(uri, loadedUri)
-        } else if (mediaPlayer != null) {
-            val s = surface
-            if (s != null && s.isValid) {
-                runCatching { mediaPlayer?.setSurface(s) }
-            }
-        }
-    }
-
-    override fun onSurfaceTextureSizeChanged(surfaceTexture: SurfaceTexture, width: Int, height: Int) {
-        viewWidth = width
-        viewHeight = height
-        applyTransform(force = true)
-    }
-
-    override fun onSurfaceTextureDestroyed(surfaceTexture: SurfaceTexture): Boolean {
-        // Detach and release MediaPlayer BEFORE returning true so SurfaceTexture buffers
-        // are never freed while still dequeued by MediaCodec.
-        releaseAll()
-        return true
-    }
-
-    override fun onSurfaceTextureUpdated(surfaceTexture: SurfaceTexture) = Unit
-
-    fun updateSourceAndPlayback(
-        uri: Uri,
-        uriString: String,
-        fallbackWidth: Int,
-        fallbackHeight: Int,
-        targetMs: Int,
-        shouldPlay: Boolean,
-        volume: Float,
-        fitMode: ClipFitMode
-    ) {
-        val fitChanged = this.fitMode != fitMode
-        this.fitMode = fitMode
-        this.pendingSeekMs = targetMs
-        this.pendingPlay = shouldPlay
-        this.pendingVolume = volume.coerceIn(0f, 1f)
-
-        if (loadedUri != uriString) {
-            loadedUri = uriString
-            pendingUri = uri
-            naturalWidth = fallbackWidth.coerceAtLeast(1)
-            naturalHeight = fallbackHeight.coerceAtLeast(1)
-            lastSeekTargetMs = -1
-            lastAppliedMatrixKey = ""
-            releasePlayerOnly()
-
-            if (surface?.isValid == true) {
-                createAndPreparePlayer(uri, uriString)
-            }
-            applyTransform(force = true)
-            return
-        }
-
-        if (fitChanged) {
-            applyTransform(force = true)
-        }
-
-        val mp = mediaPlayer ?: return
-        if (!prepared) return
-
-        runCatching { mp.setVolume(pendingVolume, pendingVolume) }
-
-        val maxDurMs = runCatching { mp.duration }.getOrDefault(0)
-        val clampedTarget = if (maxDurMs > 0) targetMs.coerceIn(0, (maxDurMs - 40).coerceAtLeast(0)) else targetMs
-        val currentPos = runCatching { mp.currentPosition }.getOrDefault(0)
-        val seekThresholdMs = if (shouldPlay) 450 else 45
-
-        val needsSeek = abs(currentPos - clampedTarget) > seekThresholdMs &&
-            (shouldPlay || abs(clampedTarget - lastSeekTargetMs) > 30)
-        if (needsSeek) {
-            lastSeekTargetMs = clampedTarget
-            seekMediaPlayerCompat(mp, clampedTarget, exactFrame = !shouldPlay)
-        }
-
-        val currentlyPlaying = runCatching { mp.isPlaying }.getOrDefault(false)
-        if (shouldPlay && !currentlyPlaying) {
-            runCatching {
-                mp.start()
-                isStarted = true
-            }
-        } else if (!shouldPlay && currentlyPlaying) {
-            runCatching { mp.pause() }
-        }
-    }
-
-    private fun createAndPreparePlayer(uri: Uri, uriString: String) {
-        val currentSurface = surface ?: return
-        if (!currentSurface.isValid) return
-
-        val myGen = ++generation
-        prepared = false
-        isStarted = false
-
-        val mp = MediaPlayer()
-        mediaPlayer = mp
-
-        runCatching {
-            mp.setSurface(currentSurface)
-            mp.setVideoScalingMode(MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT)
-            mp.setOnErrorListener { _, _, _ ->
-                if (generation == myGen) {
-                    prepared = false
-                    isStarted = false
-                }
-                true
-            }
-            mp.setOnVideoSizeChangedListener { _, w, h ->
-                if (generation == myGen && w > 0 && h > 0) {
-                    naturalWidth = w
-                    naturalHeight = h
-                    applyTransform(force = true)
-                }
-            }
-            mp.setOnPreparedListener { player ->
-                if (generation != myGen || loadedUri != uriString) return@setOnPreparedListener
-                prepared = true
-                if (player.videoWidth > 0 && player.videoHeight > 0) {
-                    naturalWidth = player.videoWidth
-                    naturalHeight = player.videoHeight
-                }
-                applyTransform(force = true)
-                runCatching { player.setVolume(pendingVolume, pendingVolume) }
-                val maxDur = runCatching { player.duration }.getOrDefault(0)
-                val target = if (maxDur > 0) {
-                    pendingSeekMs.coerceIn(0, (maxDur - 40).coerceAtLeast(0))
-                } else pendingSeekMs
-                lastSeekTargetMs = target
-                seekMediaPlayerCompat(player, target, exactFrame = !pendingPlay)
-                if (pendingPlay) {
-                    runCatching {
-                        player.start()
-                        isStarted = true
-                    }
-                }
-            }
-
-            if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
-                mp.setDataSource(uri.path)
-            } else {
-                mp.setDataSource(appContext, uri)
-            }
-            mp.prepareAsync()
-        }.onFailure {
-            if (generation == myGen) {
-                releasePlayerOnly()
-            }
-        }
-    }
-
-    private fun applyTransform(force: Boolean) {
-        val w = if (viewWidth > 0) viewWidth else textureView.width
-        val h = if (viewHeight > 0) viewHeight else textureView.height
-        val vw = naturalWidth
-        val vh = naturalHeight
-        if (w <= 0 || h <= 0 || vw <= 0 || vh <= 0) return
-
-        val key = "${w}x${h}_${vw}x${vh}_${fitMode.name}"
-        if (!force && key == lastAppliedMatrixKey) return
-        lastAppliedMatrixKey = key
-
-        val viewW = w.toFloat()
-        val viewH = h.toFloat()
-        val vidW = vw.toFloat()
-        val vidH = vh.toFloat()
-
-        val scale = if (fitMode == ClipFitMode.FILL) {
-            maxOf(viewW / vidW, viewH / vidH)
-        } else {
-            minOf(viewW / vidW, viewH / vidH)
-        }
-        val sx = (vidW * scale) / viewW
-        val sy = (vidH * scale) / viewH
-        val matrix = Matrix().apply {
-            setScale(sx, sy, viewW / 2f, viewH / 2f)
-        }
-        textureView.setTransform(matrix)
-    }
-
-    private fun replaceSurface(newSurface: Surface) {
-        val old = surface
-        surface = newSurface
-        if (old != null && old !== newSurface) {
-            runCatching { mediaPlayer?.setSurface(null) }
-            runCatching { old.release() }
-        }
-    }
-
-    private fun releasePlayerOnly() {
-        generation++
-        prepared = false
-        val mp = mediaPlayer
-        mediaPlayer = null
-        val wasStarted = isStarted
-        isStarted = false
-        if (mp != null) {
-            if (wasStarted) {
-                runCatching { if (mp.isPlaying) mp.stop() }
-            }
-            runCatching { mp.setSurface(null) }
-            runCatching { mp.reset() }
-            runCatching { mp.release() }
-        }
-    }
-
-    fun releaseAll() {
-        releasePlayerOnly()
-        val oldSurface = surface
-        surface = null
-        if (oldSurface != null) {
-            runCatching { oldSurface.release() }
-        }
-        lastAppliedMatrixKey = ""
-    }
-}
-
-private fun seekMediaPlayerCompat(
-    mediaPlayer: MediaPlayer,
-    targetMs: Int,
-    exactFrame: Boolean
-) {
-    runCatching {
-        if (exactFrame && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            mediaPlayer.seekTo(targetMs.toLong(), MediaPlayer.SEEK_CLOSEST)
-        } else {
-            mediaPlayer.seekTo(targetMs)
-        }
-    }
-}
-

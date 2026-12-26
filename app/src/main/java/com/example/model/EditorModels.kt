@@ -86,7 +86,11 @@ enum class ClipFitMode(val label: String) {
 
 enum class ExportResolution(val label: String, val shortSidePx: Int, val bitrateBps: Int) {
     HD_720("720p HD", 720, 3_000_000),
-    FHD_1080("1080p FHD", 1080, 5_500_000)
+    FHD_1080("1080p FHD", 1080, 5_500_000);
+
+    companion object {
+        const val HD_ENHANCED_BITRATE_BPS = 10_000_000
+    }
 }
 
 enum class AiEditStyle(val label: String, val description: String) {
@@ -205,7 +209,8 @@ data class TimelineClip(
     val mask: MaskConfig = MaskConfig(),
     val keyframes: KeyframeChannels = KeyframeChannels(),
     val text: TextStyleConfig? = null,
-    val fitMode: ClipFitMode = ClipFitMode.FILL
+    val fitMode: ClipFitMode = ClipFitMode.FILL,
+    val hdEnhanced: Boolean = false
 ) {
     val endTime: Float get() = startTime + duration
 }

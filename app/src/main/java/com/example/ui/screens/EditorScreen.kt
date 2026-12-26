@@ -97,6 +97,8 @@ fun EditorScreen(
     onRewind: () -> Unit,
     onStepFrame: (Boolean) -> Unit,
     onSeek: (Float) -> Unit,
+    onPlaybackTimeSync: (Float, Boolean) -> Unit,
+    onDisableHdOnError: (String) -> Unit,
     onToggleSnap: () -> Unit,
     onSetZoom: (Float) -> Unit,
     onSelectClip: (String?) -> Unit,
@@ -118,6 +120,7 @@ fun EditorScreen(
     onSetClipSpeed: (Float) -> Unit,
     onSetClipDuration: (Float) -> Unit,
     onSetClipFitMode: (ClipFitMode) -> Unit,
+    onToggleHdEnhance: () -> Unit,
     onAddKeyframe: () -> Unit,
     onClearKeyframes: () -> Unit,
     onUpdateBranding: ((BrandLogoSettings) -> BrandLogoSettings) -> Unit
@@ -209,6 +212,8 @@ fun EditorScreen(
             isPlaying = isPlaying,
             selectedClipId = selectedClipId,
             onSelectClip = { onSelectClip(it) },
+            onPlaybackTimeSync = onPlaybackTimeSync,
+            onDisableHdOnError = onDisableHdOnError,
             modifier = Modifier.weight(1f)
         )
 
@@ -319,6 +324,7 @@ fun EditorScreen(
             onSetClipSpeed = onSetClipSpeed,
             onSetClipDuration = onSetClipDuration,
             onSetClipFitMode = onSetClipFitMode,
+            onToggleHdEnhance = onToggleHdEnhance,
             onAddKeyframe = onAddKeyframe,
             onClearKeyframes = onClearKeyframes,
             onUpdateBranding = onUpdateBranding

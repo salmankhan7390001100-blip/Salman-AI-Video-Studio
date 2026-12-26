@@ -7,12 +7,14 @@ import com.example.model.TextStyleConfig
 import com.example.model.TimelineClip
 import com.example.model.TrackKind
 import com.example.model.VideoProject
+import com.example.audio.computeFadeGain
 import com.example.utils.applyEasing
 import com.example.utils.buildWaveformPeaks
 import com.example.utils.compactMagneticTrack
 import com.example.utils.containsUrduOrArabic
 import com.example.utils.createStarterDemoProject
 import com.example.utils.detectAspectRatio
+import com.example.utils.effectiveAdjustments
 import com.example.utils.evaluateKeyframes
 import com.example.utils.formatDurationShort
 import com.example.utils.formatTimecode
@@ -132,5 +134,22 @@ class EditorCoreUnitTest {
         assertEquals(AspectRatioPreset.PORTRAIT_9_16, detectAspectRatio(1080, 1920))
         assertEquals(AspectRatioPreset.LANDSCAPE_16_9, detectAspectRatio(1920, 1080))
         assertEquals(AspectRatioPreset.SQUARE_1_1, detectAspectRatio(1080, 1080))
+    }
+
+    @Test
+    fun audio_fade_gain_and_hd_enhance_adjustments_behave_correctly() {
+        assertEquals(0f, computeFadeGain(0f, 10f, 2f, 2f), 0.001f)
+        assertEquals(0.5f, computeFadeGain(1f, 10f, 2f, 2f), 0.001f)
+        assertEquals(1f, computeFadeGain(5f, 10f, 2f, 2f), 0.001f)
+        assertEquals(0.5f, computeFadeGain(9f, 10f, 2f, 2f), 0.001f)
+        assertEquals(0f, computeFadeGain(10f, 10f, 2f, 2f), 0.001f)
+
+        val base = TimelineClip(id = "c", trackId = "track_video", kind = TrackKind.VIDEO, name = "V", startTime = 0f, duration = 5f)
+        val normalAdj = effectiveAdjustments(base)
+        val hdAdj = effectiveAdjustments(base.copy(hdEnhanced = true))
+        assertEquals(1f, normalAdj.contrast, 0.001f)
+        assertTrue(hdAdj.contrast > normalAdj.contrast)
+        assertTrue(hdAdj.saturation > normalAdj.saturation)
+        assertTrue(hdAdj.brightness > normalAdj.brightness)
     }
 }

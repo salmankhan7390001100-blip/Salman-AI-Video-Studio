@@ -132,6 +132,13 @@ fun ExportSheet(
                 Spacer(modifier = Modifier.weight(1f))
                 Text("30 FPS", fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.labelMedium, color = StudioAccent)
             }
+            if (project.clips.any { it.hdEnhanced }) {
+                Text(
+                    text = "HD Enhance active • Auto-exporting at 1080p high bitrate (10 Mbps)",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = StudioNeon
+                )
+            }
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,

@@ -19,6 +19,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.AudioFile
@@ -97,6 +99,7 @@ fun InspectorDock(
     onSetClipSpeed: (Float) -> Unit,
     onSetClipDuration: (Float) -> Unit,
     onSetClipFitMode: (ClipFitMode) -> Unit,
+    onToggleHdEnhance: () -> Unit,
     onAddKeyframe: () -> Unit,
     onClearKeyframes: () -> Unit,
     onUpdateBranding: ((BrandLogoSettings) -> BrandLogoSettings) -> Unit,
@@ -132,7 +135,8 @@ fun InspectorDock(
                     onUpdateClip = onUpdateClip,
                     onSetClipSpeed = onSetClipSpeed,
                     onSetClipDuration = onSetClipDuration,
-                    onSetClipFitMode = onSetClipFitMode
+                    onSetClipFitMode = onSetClipFitMode,
+                    onToggleHdEnhance = onToggleHdEnhance
                 )
                 EditorToolTab.TEXT -> TextInspector(
                     clip = selectedClip,
@@ -254,10 +258,11 @@ private fun EditInspector(
     onUpdateClip: (Boolean, (TimelineClip) -> TimelineClip) -> Unit,
     onSetClipSpeed: (Float) -> Unit,
     onSetClipDuration: (Float) -> Unit,
-    onSetClipFitMode: (ClipFitMode) -> Unit
+    onSetClipFitMode: (ClipFitMode) -> Unit,
+    onToggleHdEnhance: () -> Unit
 ) {
     if (clip == null) {
-        Text("Select a clip on the timeline to edit speed, volume, split, or duplicate.", color = StudioTextMuted, style = MaterialTheme.typography.bodyMedium)
+        Text("Select a clip on the timeline to edit HD Enhance, speed, volume, fades, split, or duplicate.", color = StudioTextMuted, style = MaterialTheme.typography.bodyMedium)
         return
     }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -272,7 +277,39 @@ private fun EditInspector(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("Framing", style = MaterialTheme.typography.bodySmall, color = StudioTextMuted)
+                Box(
+                    modifier = Modifier
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (clip.hdEnhanced) StudioNeon.copy(alpha = 0.22f) else StudioSurface)
+                        .border(
+                            width = if (clip.hdEnhanced) 1.5.dp else 1.dp,
+                            color = if (clip.hdEnhanced) StudioNeon else StudioBorder,
+                            shape = RoundedCornerShape(12.dp)
+                        )
+                        .clickable(onClick = onToggleHdEnhance)
+                        .padding(horizontal = 12.dp)
+                        .testTag("enhance_hd_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoFixHigh,
+                            contentDescription = "Enhance HD",
+                            tint = if (clip.hdEnhanced) StudioNeon else StudioTextSecondary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (clip.hdEnhanced) "HD ON" else "Enhance HD",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (clip.hdEnhanced) StudioNeon else StudioTextPrimary,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
                 ClipFitMode.entries.forEach { mode ->
                     StudioChip(
                         label = mode.label,
@@ -282,19 +319,58 @@ private fun EditInspector(
                 }
             }
         }
+        if (clip.kind == TrackKind.VIDEO || clip.kind == TrackKind.AUDIO) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                StudioChip(
+                    label = if (clip.muted) "Muted" else "Sound ON",
+                    selected = !clip.muted,
+                    onClick = { onUpdateClip(true) { it.copy(muted = !it.muted) } },
+                    accent = TrackAudioColor
+                )
+                Icon(
+                    imageVector = if (clip.muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                    contentDescription = null,
+                    tint = if (clip.muted) StudioTextMuted else TrackAudioColor,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = if (clip.kind == TrackKind.VIDEO) "Original clip audio" else "Added track audio",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = StudioTextMuted
+                )
+            }
+            StudioSliderRow(
+                label = if (clip.kind == TrackKind.VIDEO) "Original Vol" else "Volume",
+                value = clip.volume,
+                valueRange = 0f..1.5f,
+                valueText = "${(clip.volume * 100).toInt()}%",
+                onValueChange = { v -> onUpdateClip(false) { it.copy(volume = v, muted = v <= 0.01f) } }
+            )
+            StudioSliderRow(
+                label = "Fade In",
+                value = clip.fadeIn,
+                valueRange = 0f..4f,
+                valueText = "${"%.1f".format(clip.fadeIn)}s",
+                onValueChange = { v -> onUpdateClip(false) { it.copy(fadeIn = v) } }
+            )
+            StudioSliderRow(
+                label = "Fade Out",
+                value = clip.fadeOut,
+                valueRange = 0f..4f,
+                valueText = "${"%.1f".format(clip.fadeOut)}s",
+                onValueChange = { v -> onUpdateClip(false) { it.copy(fadeOut = v) } }
+            )
+        }
         StudioSliderRow(
             label = "Speed",
             value = clip.speed,
             valueRange = 0.25f..3f,
             valueText = "${"%.2f".format(clip.speed)}x",
             onValueChange = onSetClipSpeed
-        )
-        StudioSliderRow(
-            label = "Volume",
-            value = clip.volume,
-            valueRange = 0f..1.5f,
-            valueText = "${(clip.volume * 100).toInt()}%",
-            onValueChange = { v -> onUpdateClip(false) { it.copy(volume = v) } }
         )
         StudioSliderRow(
             label = "Duration",

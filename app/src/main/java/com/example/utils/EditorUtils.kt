@@ -172,6 +172,19 @@ fun detectAspectRatio(width: Int, height: Int): AspectRatioPreset {
     return if (ratioDiff < 0.12f) AspectRatioPreset.SQUARE_1_1 else AspectRatioPreset.LANDSCAPE_16_9
 }
 
+/** Computes final color adjustments including the one-tap CapCut-style HD Enhance boost. */
+fun effectiveAdjustments(clip: TimelineClip): ClipAdjustments {
+    val a = clip.adjustments
+    if (!clip.hdEnhanced) return a
+    return a.copy(
+        brightness = (a.brightness + 0.05f).coerceIn(-1f, 1f),
+        contrast = (a.contrast * 1.24f).coerceIn(0.5f, 2.2f),
+        saturation = (a.saturation * 1.28f).coerceIn(0f, 2.2f),
+        exposure = (a.exposure + 0.07f).coerceIn(-1f, 1f),
+        temperature = (a.temperature - 0.05f).coerceIn(-1f, 1f)
+    )
+}
+
 fun buildComposeColorFilter(filter: ColorFilterPreset, adj: ClipAdjustments): ColorFilter {
     val matrix = ColorMatrix()
 

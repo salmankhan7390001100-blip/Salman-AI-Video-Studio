@@ -26,10 +26,12 @@ import android.text.TextPaint
 import androidx.annotation.OptIn
 import androidx.core.content.FileProvider
 import androidx.core.content.res.ResourcesCompat
+import androidx.media3.common.C
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.audio.SonicAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BitmapOverlay
@@ -60,8 +62,10 @@ import com.example.model.TextStyleConfig
 import com.example.model.TimelineClip
 import com.example.model.TrackKind
 import com.example.model.VideoProject
+import com.example.audio.computeFadeGain
 import com.example.utils.buildAndroidColorFilter
 import com.example.utils.compactMagneticTrack
+import com.example.utils.effectiveAdjustments
 import com.example.utils.evaluateKeyframes
 import com.google.common.collect.ImmutableList
 import kotlinx.coroutines.Dispatchers
@@ -72,6 +76,8 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.math.abs
@@ -194,6 +200,7 @@ object VideoExporter {
     }
 
     private fun hasCustomColorAdjustment(clip: TimelineClip): Boolean {
+        if (clip.hdEnhanced) return true
         if (clip.colorFilter != ColorFilterPreset.NONE) return true
         val a = clip.adjustments
         return abs(a.brightness) > 0.01f ||
@@ -215,6 +222,57 @@ object VideoExporter {
         )
         return object : RgbMatrix {
             override fun getMatrix(presentationTimeUs: Long, useHdr: Boolean): FloatArray = gl
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    private class VolumeFadeAudioProcessor(
+        private val targetVolume: Float,
+        private val durationSec: Float,
+        private val fadeInSec: Float,
+        private val fadeOutSec: Float
+    ) : BaseAudioProcessor() {
+        private var framesProcessed: Long = 0L
+
+        override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
+            return if (inputAudioFormat.encoding == C.ENCODING_PCM_16BIT) {
+                inputAudioFormat
+            } else {
+                AudioProcessor.AudioFormat.NOT_SET
+            }
+        }
+
+        override fun onFlush() {
+            framesProcessed = 0L
+        }
+
+        override fun onReset() {
+            framesProcessed = 0L
+        }
+
+        override fun queueInput(inputBuffer: ByteBuffer) {
+            val remaining = inputBuffer.remaining()
+            if (remaining == 0) return
+            val channels = inputAudioFormat.channelCount.coerceAtLeast(1)
+            val sampleRate = inputAudioFormat.sampleRate.coerceAtLeast(1)
+            val outBuffer = replaceOutputBuffer(remaining)
+            outBuffer.order(ByteOrder.LITTLE_ENDIAN)
+            val inOrder = inputBuffer.order()
+            inputBuffer.order(ByteOrder.LITTLE_ENDIAN)
+
+            val frameCount = remaining / (2 * channels)
+            for (f in 0 until frameCount) {
+                val localSec = framesProcessed.toFloat() / sampleRate.toFloat()
+                val gain = (targetVolume * computeFadeGain(localSec, durationSec, fadeInSec, fadeOutSec)).coerceIn(0f, 1.5f)
+                for (c in 0 until channels) {
+                    val sample = inputBuffer.short.toInt()
+                    val scaled = (sample * gain).roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                    outBuffer.putShort(scaled.toShort())
+                }
+                framesProcessed++
+            }
+            inputBuffer.order(inOrder)
+            outBuffer.flip()
         }
     }
 
@@ -356,6 +414,7 @@ object VideoExporter {
         resolution: ExportResolution,
         fps: Int = 30,
         includeWatermark: Boolean,
+        bitrateOverrideBps: Int = resolution.bitrateBps,
         onProgress: (progress: Float, etaText: String, status: String) -> Unit
     ): File = withContext(Dispatchers.Main) {
         val compactedClips = compactMagneticTrack(project.clips)
@@ -438,9 +497,9 @@ object VideoExporter {
             }
             videoEffects.add(Presentation.createForWidthAndHeight(outW, outH, layoutMode))
 
-            // Fast path: only attach color matrix shader when user actually applied a filter or tweak
+            // Fast path: only attach color matrix shader when user actually applied HD Enhance, filter, or tweak
             if (hasCustomColorAdjustment(clip)) {
-                videoEffects.add(createColorMatrixEffect(clip.colorFilter, clip.adjustments))
+                videoEffects.add(createColorMatrixEffect(clip.colorFilter, effectiveAdjustments(clip)))
             }
 
             // Collect overlays only when watermark or overlapping caption exists for this clip
@@ -468,6 +527,16 @@ object VideoExporter {
             val removeAudio = isImage || videoTrackMuted || clip.muted || clip.volume <= 0.01f
             if (!removeAudio && abs(clip.speed - 1f) > 0.03f) {
                 audioProcessors.add(SonicAudioProcessor().apply { setSpeed(clip.speed.coerceIn(0.25f, 3f)) })
+            }
+            if (!removeAudio && (abs(clip.volume - 1f) > 0.02f || clip.fadeIn > 0.02f || clip.fadeOut > 0.02f)) {
+                audioProcessors.add(
+                    VolumeFadeAudioProcessor(
+                        targetVolume = clip.volume,
+                        durationSec = clip.duration,
+                        fadeInSec = clip.fadeIn,
+                        fadeOutSec = clip.fadeOut
+                    )
+                )
             }
 
             val editedBuilder = EditedMediaItem.Builder(mediaItemBuilder.build())
@@ -498,17 +567,34 @@ object VideoExporter {
                 val asset = project.mediaAssets.firstOrNull { it.id == clip.assetId && it.uriString.isNotBlank() }
                     ?: return@mapNotNull null
                 val startMs = (clip.sourceStart.coerceAtLeast(0f) * 1000f).toLong()
-                val endMs = ((clip.sourceStart + clip.sourceDuration.coerceAtLeast(0.5f)) * 1000f).toLong()
+                val endMs = ((clip.sourceStart + clip.sourceDuration.coerceAtLeast(0.25f)) * 1000f).toLong()
                 val item = MediaItem.Builder()
                     .setUri(Uri.parse(asset.uriString))
                     .setClippingConfiguration(
                         MediaItem.ClippingConfiguration.Builder()
                             .setStartPositionMs(startMs)
-                            .setEndPositionMs(endMs)
+                            .setEndPositionMs(endMs.coerceAtLeast(startMs + 200L))
                             .build()
                     )
                     .build()
-                EditedMediaItem.Builder(item).setRemoveVideo(true).build()
+                val aProcs = mutableListOf<AudioProcessor>()
+                if (abs(clip.speed - 1f) > 0.03f) {
+                    aProcs.add(SonicAudioProcessor().apply { setSpeed(clip.speed.coerceIn(0.25f, 3f)) })
+                }
+                if (abs(clip.volume - 1f) > 0.02f || clip.fadeIn > 0.02f || clip.fadeOut > 0.02f) {
+                    aProcs.add(
+                        VolumeFadeAudioProcessor(
+                            targetVolume = clip.volume,
+                            durationSec = clip.duration,
+                            fadeInSec = clip.fadeIn,
+                            fadeOutSec = clip.fadeOut
+                        )
+                    )
+                }
+                EditedMediaItem.Builder(item)
+                    .setRemoveVideo(true)
+                    .setEffects(androidx.media3.transformer.Effects(aProcs, emptyList()))
+                    .build()
             }
         if (audioItems.isNotEmpty()) {
             sequences.add(EditedMediaItemSequence.withAudioFrom(audioItems))
@@ -523,7 +609,7 @@ object VideoExporter {
         val encoderFactory = DefaultEncoderFactory.Builder(context)
             .setRequestedVideoEncoderSettings(
                 VideoEncoderSettings.Builder()
-                    .setBitrate(resolution.bitrateBps)
+                    .setBitrate(bitrateOverrideBps)
                     .build()
             )
             .setEnableFallback(true)
@@ -681,7 +767,7 @@ object VideoExporter {
                 canvas.scale(sx, sy)
 
                 paint.alpha = (kfOpacity * 255f).roundToInt().coerceIn(0, 255)
-                paint.colorFilter = ColorMatrixColorFilter(buildAndroidColorFilter(clip.colorFilter, clip.adjustments))
+                paint.colorFilter = ColorMatrixColorFilter(buildAndroidColorFilter(clip.colorFilter, effectiveAdjustments(clip)))
 
                 if (bmp != null) {
                     val scale = if (clip.fitMode == ClipFitMode.FILL) {

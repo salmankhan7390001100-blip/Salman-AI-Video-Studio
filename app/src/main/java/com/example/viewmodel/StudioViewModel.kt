@@ -11,6 +11,8 @@ import android.webkit.MimeTypeMap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.StudioAiService
+import com.example.audio.AudioTools
+import com.example.audio.SoundEffectPreset
 import com.example.data.ProjectJsonCodec
 import com.example.data.StudioDatabase
 import com.example.data.StudioRepository
@@ -170,6 +172,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val redoStack = ArrayDeque<VideoProject>()
     private var playbackJob: Job? = null
     private var exportJob: Job? = null
+    private var _isAudioExtracting = MutableStateFlow(false)
+    val isAudioExtracting: StateFlow<Boolean> = _isAudioExtracting.asStateFlow()
 
     init {
         viewModelScope.launch {
@@ -382,6 +386,15 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         if (_isPlaying.value) pausePlayback() else startPlayback()
     }
 
+    private fun hasActiveRealVideoAt(sec: Float): Boolean {
+        val proj = _activeProject.value ?: return false
+        val clip = proj.clips.firstOrNull {
+            it.kind == TrackKind.VIDEO && sec >= it.startTime && sec < it.endTime
+        } ?: return false
+        val asset = proj.mediaAssets.firstOrNull { it.id == clip.assetId } ?: return false
+        return asset.kind == MediaKind.VIDEO && asset.uriString.isNotBlank()
+    }
+
     private fun startPlayback() {
         val proj = _activeProject.value ?: return
         val total = proj.totalDurationSec
@@ -399,6 +412,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 val nowNs = System.nanoTime()
                 val dt = ((nowNs - lastNs) / 1_000_000_000f).coerceIn(0f, 0.1f)
                 lastNs = nowNs
+                // When a real video clip is active, ExoPlayer drives the playhead position directly
+                // so audio, video frames, and playhead stay locked together without fighting seeks.
+                if (hasActiveRealVideoAt(_playheadSec.value)) {
+                    continue
+                }
                 val maxDur = _activeProject.value?.totalDurationSec ?: 0f
                 val next = _playheadSec.value + dt
                 if (next >= maxDur) {
@@ -409,6 +427,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     _playheadSec.value = next
                 }
             }
+        }
+    }
+
+    /** Called by ExoPlayer during active video playback to keep timeline & playhead in exact sync. */
+    fun onPlayerTimeSync(sec: Float, reachedEnd: Boolean = false) {
+        val total = _activeProject.value?.totalDurationSec ?: 0f
+        val clamped = if (sec.isFinite()) sec.coerceIn(0f, total.coerceAtLeast(0f)) else 0f
+        _playheadSec.value = clamped
+        if (reachedEnd || (total > 0.05f && clamped >= total - 0.02f)) {
+            pausePlayback()
+            _playheadSec.value = total
         }
     }
 
@@ -856,6 +885,102 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         postStatus("Clip framing: ${mode.label}")
     }
 
+    fun toggleSelectedClipHdEnhance() {
+        val current = getSelectedClip() ?: return
+        val next = !current.hdEnhanced
+        updateSelectedClip(recordHistory = true) { c -> c.copy(hdEnhanced = next) }
+        postStatus(if (next) "HD Enhance ON — 1080p high-bitrate export ready" else "HD Enhance OFF")
+    }
+
+    fun addSoundEffectClip(preset: SoundEffectPreset) {
+        val proj = _activeProject.value ?: return
+        val audioTrack = proj.tracks.firstOrNull { it.kind == TrackKind.AUDIO } ?: return
+        viewModelScope.launch {
+            val file = withContext(Dispatchers.IO) {
+                AudioTools.ensureSfxFile(getApplication(), preset)
+            }
+            val assetId = "sfx_${preset.id}"
+            val existingAsset = proj.mediaAssets.firstOrNull { it.id == assetId }
+            val asset = existingAsset ?: MediaAsset(
+                id = assetId,
+                name = preset.title,
+                kind = MediaKind.AUDIO,
+                uriString = Uri.fromFile(file).toString(),
+                mimeType = "audio/wav",
+                sizeBytes = file.length(),
+                durationSec = preset.durationSec,
+                width = 0,
+                height = 0,
+                waveformPeaks = buildWaveformPeaks(preset.id.hashCode())
+            )
+            val startAt = _playheadSec.value.coerceAtLeast(0f)
+            val clip = TimelineClip(
+                trackId = audioTrack.id,
+                kind = TrackKind.AUDIO,
+                name = preset.title,
+                assetId = asset.id,
+                accentHex = 0xFFF59E0B,
+                startTime = startAt,
+                duration = preset.durationSec,
+                sourceDuration = preset.durationSec,
+                volume = 1f,
+                muted = false
+            )
+            mutateProject { p ->
+                val nextAssets = if (p.mediaAssets.any { it.id == asset.id }) p.mediaAssets else p.mediaAssets + asset
+                p.copy(mediaAssets = nextAssets, clips = p.clips + clip)
+            }
+            _selectedClipId.value = clip.id
+            postStatus("Added SFX \"${preset.title}\" to Audio track")
+        }
+    }
+
+    fun extractAndAddAudioFromVideo(videoUri: Uri) {
+        val proj = _activeProject.value ?: return
+        val audioTrack = proj.tracks.firstOrNull { it.kind == TrackKind.AUDIO } ?: return
+        viewModelScope.launch {
+            _isAudioExtracting.value = true
+            postStatus("Extracting audio from video...")
+            val result = AudioTools.extractAudioFromVideo(getApplication(), videoUri)
+            _isAudioExtracting.value = false
+            result.onSuccess { extracted ->
+                val assetId = UUID.randomUUID().toString()
+                val asset = MediaAsset(
+                    id = assetId,
+                    name = extracted.displayName,
+                    kind = MediaKind.AUDIO,
+                    uriString = Uri.fromFile(extracted.file).toString(),
+                    mimeType = "audio/mp4",
+                    sizeBytes = extracted.file.length(),
+                    durationSec = extracted.durationSec,
+                    width = 0,
+                    height = 0,
+                    waveformPeaks = buildWaveformPeaks(assetId.hashCode())
+                )
+                val clip = TimelineClip(
+                    trackId = audioTrack.id,
+                    kind = TrackKind.AUDIO,
+                    name = extracted.displayName,
+                    assetId = asset.id,
+                    accentHex = 0xFFF59E0B,
+                    startTime = _playheadSec.value.coerceAtLeast(0f),
+                    duration = extracted.durationSec.coerceIn(0.5f, 600f),
+                    sourceDuration = extracted.durationSec.coerceIn(0.5f, 600f),
+                    volume = 1f,
+                    muted = false
+                )
+                mutateProject { p ->
+                    p.copy(mediaAssets = p.mediaAssets + asset, clips = p.clips + clip)
+                }
+                _selectedClipId.value = clip.id
+                postStatus("Extracted \"${extracted.displayName}\" to Audio track")
+            }.onFailure { err ->
+                Log.e(TAG, "Audio extraction failed", err)
+                postStatus(err.message ?: "Could not extract audio from this video")
+            }
+        }
+    }
+
     fun reorderVideoClip(clipId: String, targetIndex: Int) {
         mutateProject(recordHistory = true) { p ->
             p.copy(clips = reorderMainVideoClip(p.clips, clipId, targetIndex))
@@ -1195,15 +1320,27 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             _exportState.value = ExportState.Error("Add at least one video or image clip before exporting.")
             return
         }
+        val hasHdEnhanced = compactedProj.clips.any { it.hdEnhanced }
+        val effectiveResolution = if (hasHdEnhanced) ExportResolution.FHD_1080 else resolution
+        val effectiveBitrate = if (hasHdEnhanced) {
+            ExportResolution.HD_ENHANCED_BITRATE_BPS
+        } else {
+            effectiveResolution.bitrateBps
+        }
         VideoExporter.cancelActiveExport()
         exportJob?.cancel()
         exportJob = viewModelScope.launch {
-            _exportState.value = ExportState.Working(0f, "Starting hardware encoder...", "")
+            _exportState.value = ExportState.Working(
+                0f,
+                if (hasHdEnhanced) "Starting 1080p HD Enhanced export..." else "Starting hardware encoder...",
+                ""
+            )
             try {
                 val file = VideoExporter.exportWithMedia3Transformer(
                     context = getApplication(),
                     project = compactedProj,
-                    resolution = resolution,
+                    resolution = effectiveResolution,
+                    bitrateOverrideBps = effectiveBitrate,
                     fps = fps,
                     includeWatermark = includeWatermark,
                     onProgress = { prog, etaText, status ->

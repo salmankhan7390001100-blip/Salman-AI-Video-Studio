@@ -128,6 +128,7 @@ object ProjectJsonCodec {
         put("transitionIn", c.transitionIn.name)
         put("transitionDuration", c.transitionDuration.toDouble())
         put("fitMode", c.fitMode.name)
+        put("hdEnhanced", c.hdEnhanced)
 
         put("transform", JSONObject().apply {
             put("x", c.transform.x.toDouble())
@@ -316,6 +317,7 @@ object ProjectJsonCodec {
             transitionIn = enumOrDefault(o.optString("transitionIn"), TransitionType.NONE),
             transitionDuration = o.optDouble("transitionDuration", 0.6).toFloat(),
             fitMode = enumOrDefault(o.optString("fitMode"), ClipFitMode.FILL),
+            hdEnhanced = o.optBoolean("hdEnhanced", false),
             transform = if (tr != null) ClipTransform(
                 x = tr.optDouble("x", 0.0).toFloat(),
                 y = tr.optDouble("y", 0.0).toFloat(),

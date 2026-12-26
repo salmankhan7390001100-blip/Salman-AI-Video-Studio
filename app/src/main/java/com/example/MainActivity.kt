@@ -16,12 +16,15 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.model.AspectRatioPreset
 import com.example.model.MediaKind
+import com.example.ui.components.AddAudioSheet
 import com.example.ui.components.ExportSheet
 import com.example.ui.screens.AiStudioScreen
 import com.example.ui.screens.EditorScreen
@@ -73,6 +76,9 @@ fun SalmanStudioApp(viewModel: StudioViewModel = viewModel()) {
     val showExportSheet by viewModel.showExportSheet.collectAsStateWithLifecycle()
     val exportState by viewModel.exportState.collectAsStateWithLifecycle()
 
+    val isAudioExtracting by viewModel.isAudioExtracting.collectAsStateWithLifecycle()
+    var showAddAudioSheet by remember { mutableStateOf(false) }
+
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(statusMessage) {
@@ -93,6 +99,12 @@ fun SalmanStudioApp(viewModel: StudioViewModel = viewModel()) {
         contract = ActivityResultContracts.GetContent()
     ) { uri ->
         if (uri != null) viewModel.importMediaUri(uri, MediaKind.AUDIO)
+    }
+
+    val extractVideoLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) viewModel.extractAndAddAudioFromVideo(uri)
     }
 
     Scaffold(
@@ -146,6 +158,11 @@ fun SalmanStudioApp(viewModel: StudioViewModel = viewModel()) {
                             onRewind = viewModel::rewindToStart,
                             onStepFrame = viewModel::stepFrame,
                             onSeek = viewModel::seekTo,
+                            onPlaybackTimeSync = viewModel::onPlayerTimeSync,
+                            onDisableHdOnError = { clipId ->
+                                viewModel.selectClip(clipId)
+                                viewModel.updateSelectedClip(recordHistory = false) { it.copy(hdEnhanced = false) }
+                            },
                             onToggleSnap = viewModel::toggleSnap,
                             onSetZoom = viewModel::setTimelineZoom,
                             onSelectClip = viewModel::selectClip,
@@ -160,7 +177,7 @@ fun SalmanStudioApp(viewModel: StudioViewModel = viewModel()) {
                                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
                                 )
                             },
-                            onImportAudio = { audioPickerLauncher.launch("audio/*") },
+                            onImportAudio = { showAddAudioSheet = true },
                             onAddDemoScene = viewModel::addDemoSceneClip,
                             onAppendAsset = { asset -> viewModel.appendAssetToTimeline(asset) },
                             onSplit = viewModel::splitSelectedOrActiveAtPlayhead,
@@ -171,6 +188,7 @@ fun SalmanStudioApp(viewModel: StudioViewModel = viewModel()) {
                             onSetClipSpeed = viewModel::setSelectedClipSpeed,
                             onSetClipDuration = viewModel::setSelectedClipDuration,
                             onSetClipFitMode = viewModel::setSelectedClipFitMode,
+                            onToggleHdEnhance = viewModel::toggleSelectedClipHdEnhance,
                             onAddKeyframe = viewModel::addKeyframeAtPlayhead,
                             onClearKeyframes = viewModel::clearSelectedKeyframes,
                             onUpdateBranding = viewModel::updateBranding
@@ -199,6 +217,20 @@ fun SalmanStudioApp(viewModel: StudioViewModel = viewModel()) {
                 }
             }
         }
+    }
+
+    if (showAddAudioSheet) {
+        AddAudioSheet(
+            isExtracting = isAudioExtracting,
+            onDismiss = { showAddAudioSheet = false },
+            onPickMyMusic = { audioPickerLauncher.launch("audio/*") },
+            onAddSoundEffect = viewModel::addSoundEffectClip,
+            onPickVideoToExtract = {
+                extractVideoLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                )
+            }
+        )
     }
 
     if (showExportSheet && activeProject != null) {
