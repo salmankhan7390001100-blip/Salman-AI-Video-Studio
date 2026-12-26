@@ -2,10 +2,12 @@ package com.example.viewmodel
 
 import android.app.Application
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Log
+import android.webkit.MimeTypeMap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.StudioAiService
@@ -412,80 +414,247 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     // --- Media Import ---
-    fun importMediaUri(uri: Uri, fallbackKind: MediaKind) {
-        viewModelScope.launch {
+    fun importMediaUri(uri: Uri, fallbackKind: MediaKind): Job =
+        importMediaUris(listOf(uri), fallbackKind)
+
+    fun importMediaUris(uris: List<Uri>, fallbackKind: MediaKind): Job {
+        return viewModelScope.launch {
+            if (uris.isEmpty()) return@launch
+            postStatus(
+                if (uris.size == 1) "Importing media..."
+                else "Importing ${uris.size} files in order..."
+            )
             val app = getApplication<Application>()
-            runCatching {
-                app.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            val importedAssets = mutableListOf<MediaAsset>()
+            var failedCount = 0
+
+            for (uri in uris) {
+                runCatching {
+                    app.contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                }
+                val asset = withContext(Dispatchers.IO) {
+                    runCatching { copyAndInspectUri(uri, fallbackKind) }
+                        .onFailure { Log.e(TAG, "Failed to import URI: $uri", it) }
+                        .getOrNull()
+                }
+                if (asset != null) {
+                    importedAssets.add(asset)
+                } else {
+                    failedCount++
+                }
             }
-            val asset = withContext(Dispatchers.IO) { inspectUri(uri, fallbackKind) }
+
+            if (importedAssets.isEmpty()) {
+                postStatus("Could not import selected media")
+                return@launch
+            }
+
             val current = _activeProject.value
             if (current == null) {
+                val tracks = defaultTracks()
+                val clips = buildSequentialClips(tracks, emptyList(), importedAssets)
+                val firstAsset = importedAssets.first()
                 val created = VideoProject(
-                    name = asset.name.substringBeforeLast('.').take(24).ifBlank { "New Studio Edit" },
-                    mediaAssets = listOf(asset),
-                    tracks = defaultTracks()
+                    name = firstAsset.name.substringBeforeLast('.').take(24).ifBlank { "New Studio Edit" },
+                    mediaAssets = importedAssets,
+                    tracks = tracks,
+                    clips = clips
                 )
                 repository.saveProject(created)
                 openProject(created)
-                appendAssetToTimeline(asset)
+                _selectedClipId.value = clips.firstOrNull()?.id
+                _playheadSec.value = 0f
             } else {
-                mutateProject { it.copy(mediaAssets = it.mediaAssets + asset) }
-                appendAssetToTimeline(asset)
+                val newClips = buildSequentialClips(current.tracks, current.clips, importedAssets)
+                mutateProject { proj ->
+                    proj.copy(
+                        mediaAssets = proj.mediaAssets + importedAssets,
+                        clips = proj.clips + newClips
+                    )
+                }
+                newClips.firstOrNull()?.let { firstNew ->
+                    _selectedClipId.value = firstNew.id
+                    seekTo(firstNew.startTime)
+                }
             }
-            postStatus("Imported ${asset.name}")
+
+            val suffix = if (failedCount > 0) " ($failedCount failed)" else ""
+            postStatus(
+                if (importedAssets.size == 1) "Imported ${importedAssets.first().name}$suffix"
+                else "Imported ${importedAssets.size} clips in order$suffix"
+            )
         }
     }
 
-    private fun inspectUri(uri: Uri, fallbackKind: MediaKind): MediaAsset {
-        val cr = getApplication<Application>().contentResolver
-        val mime = cr.getType(uri) ?: when (fallbackKind) {
-            MediaKind.VIDEO -> "video/mp4"
-            MediaKind.AUDIO -> "audio/mpeg"
-            MediaKind.IMAGE -> "image/jpeg"
+    private fun buildSequentialClips(
+        tracks: List<com.example.model.TimelineTrack>,
+        existingClips: List<TimelineClip>,
+        assets: List<MediaAsset>,
+        asOverlay: Boolean = false
+    ): List<TimelineClip> {
+        val endByTrackId = mutableMapOf<String, Float>()
+        tracks.forEach { track ->
+            endByTrackId[track.id] = existingClips
+                .filter { it.trackId == track.id }
+                .maxOfOrNull { it.endTime } ?: 0f
         }
+        val result = mutableListOf<TimelineClip>()
+        for (asset in assets) {
+            val trackKind = when {
+                asset.kind == MediaKind.AUDIO -> TrackKind.AUDIO
+                asOverlay -> TrackKind.OVERLAY
+                else -> TrackKind.VIDEO
+            }
+            val track = tracks.firstOrNull { it.kind == trackKind } ?: tracks.first()
+            val startAt = endByTrackId[track.id] ?: 0f
+            val accent = when (trackKind) {
+                TrackKind.VIDEO -> 0xFF0EA5E9
+                TrackKind.OVERLAY -> 0xFF10B981
+                TrackKind.AUDIO -> 0xFFF59E0B
+                TrackKind.TEXT -> 0xFFA855F7
+            }
+            val clipDuration = asset.durationSec.coerceIn(1f, 30f)
+            val clip = TimelineClip(
+                id = UUID.randomUUID().toString(),
+                trackId = track.id,
+                kind = trackKind,
+                name = asset.name.substringBeforeLast('.').take(26),
+                assetId = asset.id,
+                accentHex = accent,
+                startTime = startAt,
+                duration = clipDuration,
+                sourceDuration = clipDuration
+            )
+            result.add(clip)
+            endByTrackId[track.id] = startAt + clipDuration
+        }
+        return result
+    }
+
+    private fun resolveExtension(mime: String, displayName: String, kind: MediaKind): String {
+        val fromMime = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime)
+            ?.lowercase()
+            ?.replace(Regex("[^a-z0-9]"), "")
+            ?.take(8)
+        if (!fromMime.isNullOrBlank()) return fromMime
+
+        val fromName = displayName.substringAfterLast('.', "")
+            .lowercase()
+            .replace(Regex("[^a-z0-9]"), "")
+            .take(8)
+        if (fromName.isNotBlank()) return fromName
+
+        return when (kind) {
+            MediaKind.VIDEO -> "mp4"
+            MediaKind.AUDIO -> "mp3"
+            MediaKind.IMAGE -> "jpg"
+        }
+    }
+
+    private fun copyAndInspectUri(uri: Uri, fallbackKind: MediaKind): MediaAsset? {
+        val app = getApplication<Application>()
+        val cr = app.contentResolver
+        val fileObj = if (uri.scheme == "file" && !uri.path.isNullOrBlank()) File(uri.path!!) else null
+
+        val mime = cr.getType(uri)
+            ?: fileObj?.extension?.lowercase()?.takeIf { it.isNotBlank() }?.let { ext ->
+                MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+            }
+            ?: when (fallbackKind) {
+                MediaKind.VIDEO -> "video/mp4"
+                MediaKind.AUDIO -> "audio/mpeg"
+                MediaKind.IMAGE -> "image/jpeg"
+            }
+
         val kind = when {
             mime.startsWith("video") -> MediaKind.VIDEO
             mime.startsWith("audio") -> MediaKind.AUDIO
-            else -> MediaKind.IMAGE
+            mime.startsWith("image") -> MediaKind.IMAGE
+            else -> fallbackKind
         }
-        var name = "Imported ${kind.name.lowercase().replaceFirstChar { it.uppercase() }}"
-        var size = 0L
-        runCatching {
-            cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
-                if (c.moveToFirst()) {
-                    val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
-                    if (nameIdx >= 0) c.getString(nameIdx)?.let { name = it }
-                    if (sizeIdx >= 0) size = c.getLong(sizeIdx)
+
+        var name = fileObj?.name?.takeIf { it.isNotBlank() }
+            ?: "Imported ${kind.name.lowercase().replaceFirstChar { it.uppercase() }}"
+        var size = fileObj?.length() ?: 0L
+
+        if (fileObj == null) {
+            runCatching {
+                cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) {
+                        val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
+                        if (nameIdx >= 0) c.getString(nameIdx)?.takeIf { it.isNotBlank() }?.let { name = it }
+                        if (sizeIdx >= 0 && !c.isNull(sizeIdx)) size = c.getLong(sizeIdx)
+                    }
                 }
             }
         }
+
+        val assetId = UUID.randomUUID().toString()
+        val ext = resolveExtension(mime, name, kind)
+        val mediaDir = File(app.filesDir, "media").apply { mkdirs() }
+        val destFile = File(mediaDir, "clip_${assetId}.$ext")
+
+        val copiedOk = runCatching {
+            val input = if (fileObj != null) fileObj.inputStream() else cr.openInputStream(uri)
+            if (input == null) {
+                false
+            } else {
+                input.buffered().use { src ->
+                    destFile.outputStream().buffered().use { dst ->
+                        src.copyTo(dst)
+                    }
+                }
+                destFile.exists() && destFile.length() > 0L
+            }
+        }.onFailure {
+            Log.e(TAG, "Copy failed for $uri -> ${destFile.absolutePath}", it)
+        }.getOrDefault(false)
+
+        if (!copiedOk) {
+            runCatching { if (destFile.exists()) destFile.delete() }
+            return null
+        }
+
+        size = destFile.length()
         var durationSec = if (kind == MediaKind.IMAGE) 5f else 8f
         var width = 1920
         var height = 1080
+
         if (kind == MediaKind.VIDEO || kind == MediaKind.AUDIO) {
             val retriever = MediaMetadataRetriever()
             runCatching {
-                retriever.setDataSource(getApplication(), uri)
+                retriever.setDataSource(destFile.absolutePath)
                 val durMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 8000L
                 durationSec = (durMs / 1000f).coerceIn(1f, 3600f)
                 width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: width
                 height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: height
             }
             runCatching { retriever.release() }
+        } else if (kind == MediaKind.IMAGE) {
+            runCatching {
+                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(destFile.absolutePath, opts)
+                if (opts.outWidth > 0) width = opts.outWidth
+                if (opts.outHeight > 0) height = opts.outHeight
+            }
         }
+
         return MediaAsset(
+            id = assetId,
             name = name,
             kind = kind,
-            uriString = uri.toString(),
+            uriString = Uri.fromFile(destFile).toString(),
             mimeType = mime,
             sizeBytes = size,
             durationSec = durationSec,
             width = width,
             height = height,
             waveformPeaks = if (kind == MediaKind.AUDIO || kind == MediaKind.VIDEO) {
-                buildWaveformPeaks(name.hashCode())
+                buildWaveformPeaks("$assetId:$name".hashCode())
             } else emptyList()
         )
     }

@@ -104,13 +104,13 @@ fun InspectorDock(
             .background(StudioPanel)
             .border(width = 1.dp, color = StudioBorder)
     ) {
-        // Contextual drawer content
+        // Contextual drawer content (compact so video preview gets maximum space)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(172.dp)
+                .height(124.dp)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .padding(horizontal = 12.dp, vertical = 8.dp)
         ) {
             when (activeTab) {
                 EditorToolTab.MEDIA -> MediaInspector(
@@ -150,16 +150,17 @@ fun InspectorDock(
             }
         }
 
-        // Bottom tab bar with safe navigation bar inset padding
+        // Bottom tab bar — horizontally scrollable with clear non-wrapping labels and full safe insets
+        val tabScrollState = rememberScrollState()
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(Color(0xFF060A14))
                 .border(width = 1.dp, color = StudioBorder)
                 .navigationBarsPadding()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 6.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                .horizontalScroll(tabScrollState)
+                .padding(start = 8.dp, end = 16.dp, top = 4.dp, bottom = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             EditorToolTab.entries.forEach { tab ->
                 val isSelected = activeTab == tab
@@ -175,11 +176,11 @@ fun InspectorDock(
                 val accent = if (tab == EditorToolTab.AI) StudioAccent else StudioNeon
                 Column(
                     modifier = Modifier
-                        .width(60.dp)
                         .height(50.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(if (isSelected) accent.copy(alpha = 0.16f) else Color.Transparent)
                         .clickable { onSelectTab(tab) }
+                        .padding(horizontal = 10.dp)
                         .testTag("tool_tab_${tab.name.lowercase()}"),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
@@ -195,7 +196,8 @@ fun InspectorDock(
                         fontSize = 10.sp,
                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                         color = if (isSelected) accent else StudioTextSecondary,
-                        maxLines = 1
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }

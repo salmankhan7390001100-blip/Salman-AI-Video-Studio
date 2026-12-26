@@ -1,6 +1,12 @@
 package com.example.ui.components
 
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
+import android.net.Uri
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -27,7 +33,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.Visibility
@@ -36,23 +41,32 @@ import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.model.MediaAsset
+import com.example.model.MediaKind
 import com.example.model.TimelineClip
 import com.example.model.TimelineTrack
 import com.example.model.TrackKind
@@ -71,8 +85,101 @@ import com.example.ui.theme.TrackAudioColor
 import com.example.ui.theme.TrackOverlayColor
 import com.example.ui.theme.TrackTextColor
 import com.example.ui.theme.TrackVideoColor
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.ceil
 import kotlin.math.roundToInt
+
+/** Lightweight in-memory filmstrip thumbnail cache so timeline scrolling stays silky smooth. */
+private object TimelineThumbCache {
+    private val cache = mutableMapOf<String, List<ImageBitmap>>()
+    fun get(key: String): List<ImageBitmap>? = synchronized(cache) { cache[key] }
+    fun put(key: String, frames: List<ImageBitmap>) = synchronized(cache) {
+        if (cache.size > 40) cache.remove(cache.keys.first())
+        cache[key] = frames
+    }
+}
+
+private suspend fun loadClipFilmstrip(
+    context: Context,
+    asset: MediaAsset?,
+    sourceStartSec: Float,
+    durationSec: Float,
+    speed: Float,
+    frameCount: Int
+): List<ImageBitmap> = withContext(Dispatchers.IO) {
+    if (asset == null || frameCount <= 0) return@withContext emptyList()
+    val safeCount = frameCount.coerceIn(1, 10)
+    val cacheKey = "${asset.id}_${asset.uriString.hashCode()}_${(sourceStartSec * 2).roundToInt()}_${(durationSec * 2).roundToInt()}_$safeCount"
+    TimelineThumbCache.get(cacheKey)?.let { return@withContext it }
+
+    val result = mutableListOf<ImageBitmap>()
+    runCatching {
+        when {
+            !asset.drawableResName.isNullOrBlank() -> {
+                val resId = context.resources.getIdentifier(asset.drawableResName, "drawable", context.packageName)
+                if (resId != 0) {
+                    val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
+                    BitmapFactory.decodeResource(context.resources, resId, opts)?.let { bmp ->
+                        val thumb = scaleThumb(bmp, 96)
+                        repeat(safeCount) { result.add(thumb.asImageBitmap()) }
+                    }
+                }
+            }
+            asset.kind == MediaKind.VIDEO && asset.uriString.isNotBlank() -> {
+                val uri = Uri.parse(asset.uriString)
+                val retriever = MediaMetadataRetriever()
+                try {
+                    if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+                        retriever.setDataSource(uri.path)
+                    } else {
+                        retriever.setDataSource(context, uri)
+                    }
+                    val totalDurMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                        ?.toLongOrNull() ?: (durationSec * 1000f).toLong().coerceAtLeast(1000L)
+                    val spanSec = (durationSec * speed).coerceAtLeast(0.5f)
+                    for (i in 0 until safeCount) {
+                        val frac = if (safeCount == 1) 0f else i.toFloat() / (safeCount - 1)
+                        val timeUs = (((sourceStartSec + spanSec * frac) * 1000f).toLong()
+                            .coerceIn(0L, (totalDurMs - 100L).coerceAtLeast(0L))) * 1000L
+                        val raw = retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        if (raw != null) {
+                            val scaled = scaleThumb(raw, 96)
+                            result.add(scaled.asImageBitmap())
+                            if (scaled !== raw) raw.recycle()
+                        }
+                    }
+                } finally {
+                    runCatching { retriever.release() }
+                }
+            }
+            asset.kind == MediaKind.IMAGE && asset.uriString.isNotBlank() -> {
+                val uri = Uri.parse(asset.uriString)
+                val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
+                val bmp = if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+                    BitmapFactory.decodeFile(uri.path, opts)
+                } else {
+                    context.contentResolver.openInputStream(uri)?.use { stream ->
+                        BitmapFactory.decodeStream(stream, null, opts)
+                    }
+                }
+                if (bmp != null) {
+                    val thumb = scaleThumb(bmp, 96)
+                    repeat(safeCount) { result.add(thumb.asImageBitmap()) }
+                }
+            }
+        }
+    }
+    if (result.isNotEmpty()) TimelineThumbCache.put(cacheKey, result)
+    result
+}
+
+private fun scaleThumb(src: Bitmap, targetHeightPx: Int): Bitmap {
+    if (src.height <= targetHeightPx) return src.copy(Bitmap.Config.ARGB_8888, false)
+    val scale = targetHeightPx.toFloat() / src.height
+    val w = (src.width * scale).roundToInt().coerceAtLeast(24)
+    return Bitmap.createScaledBitmap(src, w, targetHeightPx, true)
+}
 
 @Composable
 fun TimelinePanel(
@@ -121,6 +228,8 @@ fun TimelinePanel(
                     text = "${project.settings.fps} FPS",
                     fontFamily = JetBrainsMonoFontFamily,
                     fontSize = 9.sp,
+                    maxLines = 1,
+                    softWrap = false,
                     color = StudioTextMuted
                 )
             }
@@ -210,18 +319,21 @@ fun TimelinePanel(
                                 }
                         ) {
                             trackClips.forEach { clip ->
-                                val assetPeaks = remember(clip.assetId, project.mediaAssets) {
-                                    project.mediaAssets.firstOrNull { it.id == clip.assetId }?.waveformPeaks.orEmpty()
+                                key(clip.id) {
+                                    val asset = remember(clip.assetId, project.mediaAssets) {
+                                        project.mediaAssets.firstOrNull { it.id == clip.assetId }
+                                    }
+                                    TimelineClipBlock(
+                                        clip = clip,
+                                        asset = asset,
+                                        selected = clip.id == selectedClipId,
+                                        locked = track.locked,
+                                        secToPx = secToPx,
+                                        waveformPeaks = asset?.waveformPeaks.orEmpty(),
+                                        onSelect = { onSelectClip(clip.id) },
+                                        onDragDeltaSec = { dt -> onMoveClip(clip.id, dt) }
+                                    )
                                 }
-                                TimelineClipBlock(
-                                    clip = clip,
-                                    selected = clip.id == selectedClipId,
-                                    locked = track.locked,
-                                    secToPx = secToPx,
-                                    waveformPeaks = assetPeaks,
-                                    onSelect = { onSelectClip(clip.id) },
-                                    onDragDeltaSec = { dt -> onMoveClip(clip.id, dt) }
-                                )
                             }
                         }
                     }
@@ -235,7 +347,6 @@ fun TimelinePanel(
                         .width(20.dp)
                         .height(rulerHeight + trackHeight * project.tracks.size)
                 ) {
-                    // Triangle handle at ruler top
                     Canvas(
                         modifier = Modifier
                             .size(16.dp)
@@ -249,7 +360,6 @@ fun TimelinePanel(
                         }
                         drawPath(path, color = StudioPlayhead)
                     }
-                    // Thin glowing needle line
                     Box(
                         modifier = Modifier
                             .width(2.dp)
@@ -323,6 +433,7 @@ private fun TrackHeaderCell(
                 fontSize = 9.sp,
                 color = StudioTextSecondary,
                 maxLines = 1,
+                softWrap = false,
                 overflow = TextOverflow.Ellipsis
             )
         }
@@ -354,6 +465,7 @@ private fun TrackHeaderCell(
 @Composable
 private fun TimelineClipBlock(
     clip: TimelineClip,
+    asset: MediaAsset?,
     selected: Boolean,
     locked: Boolean,
     secToPx: Float,
@@ -361,22 +473,44 @@ private fun TimelineClipBlock(
     onSelect: () -> Unit,
     onDragDeltaSec: (Float) -> Unit
 ) {
+    val context = LocalContext.current
     val density = LocalDensity.current
     val leftPx = (clip.startTime * secToPx).roundToInt()
     val widthDp = with(density) { (clip.duration * secToPx).coerceAtLeast(36f).toDp() }
     val baseColor = Color(clip.accentHex)
+    val isVisualClip = clip.kind == TrackKind.VIDEO || clip.kind == TrackKind.OVERLAY
+    val thumbCount = (widthDp.value / 40f).roundToInt().coerceIn(1, 10)
+
+    // Load real video/image thumbnail frames asynchronously off the UI thread
+    val filmstripFrames by produceState<List<ImageBitmap>>(
+        initialValue = emptyList(),
+        key1 = "${asset?.id}_${asset?.uriString}",
+        key2 = clip.sourceStart,
+        key3 = thumbCount
+    ) {
+        if (isVisualClip && asset != null) {
+            value = loadClipFilmstrip(
+                context = context,
+                asset = asset,
+                sourceStartSec = clip.sourceStart,
+                durationSec = clip.duration,
+                speed = clip.speed,
+                frameCount = thumbCount
+            )
+        }
+    }
 
     Box(
         modifier = Modifier
             .offset { IntOffset(leftPx, 4) }
             .width(widthDp)
-            .height(38.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .height(40.dp)
+            .clip(RoundedCornerShape(7.dp))
             .background(baseColor.copy(alpha = if (selected) 0.42f else 0.25f))
             .border(
                 width = if (selected) 2.dp else 1.dp,
                 color = if (selected) StudioNeon else baseColor.copy(alpha = 0.7f),
-                shape = RoundedCornerShape(8.dp)
+                shape = RoundedCornerShape(7.dp)
             )
             .clickable(onClick = onSelect)
             .then(
@@ -390,8 +524,43 @@ private fun TimelineClipBlock(
                 } else Modifier
             )
     ) {
+        // Real video/image filmstrip frames tiled across clip like CapCut
+        if (isVisualClip && filmstripFrames.isNotEmpty()) {
+            Row(modifier = Modifier.fillMaxSize()) {
+                filmstripFrames.forEachIndexed { idx, frameBmp ->
+                    Image(
+                        bitmap = frameBmp,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                    )
+                    if (idx < filmstripFrames.lastIndex) {
+                        Box(
+                            modifier = Modifier
+                                .width(0.5.dp)
+                                .fillMaxHeight()
+                                .background(Color(0x66060913))
+                        )
+                    }
+                }
+            }
+            // Subtle top scrim so small clip name stays crisp over bright frames
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(17.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color(0xCC060913), Color.Transparent)
+                        )
+                    )
+            )
+        }
+
         // Optional waveform bars for audio clips
-        if (waveformPeaks.isNotEmpty()) {
+        if (!isVisualClip && waveformPeaks.isNotEmpty()) {
             Canvas(modifier = Modifier.fillMaxSize().padding(horizontal = 4.dp, vertical = 4.dp)) {
                 val barW = (size.width / waveformPeaks.size).coerceAtLeast(2f)
                 waveformPeaks.forEachIndexed { idx, amp ->
@@ -407,20 +576,28 @@ private fun TimelineClipBlock(
             }
         }
 
-        Column(
+        // Small clip name pinned on top of thumbnails
+        Text(
+            text = clip.text?.content?.take(18) ?: clip.name,
+            fontSize = 9.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = StudioTextPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 7.dp, vertical = 3.dp),
-            verticalArrangement = Arrangement.SpaceBetween
+                .align(Alignment.TopStart)
+                .padding(horizontal = 5.dp, vertical = 2.dp)
+        )
+
+        // Small duration pill at bottom-right
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(horizontal = 3.dp, vertical = 2.dp)
+                .clip(RoundedCornerShape(3.dp))
+                .background(if (isVisualClip && filmstripFrames.isNotEmpty()) Color(0xAA060913) else Color.Transparent)
+                .padding(horizontal = 2.dp)
         ) {
-            Text(
-                text = clip.text?.content?.take(18) ?: clip.name,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = StudioTextPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
             Text(
                 text = "${"%.1f".format(clip.duration)}s",
                 fontFamily = JetBrainsMonoFontFamily,

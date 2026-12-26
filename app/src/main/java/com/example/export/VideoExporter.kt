@@ -68,15 +68,23 @@ object VideoExporter {
             if (asset.kind == MediaKind.VIDEO) {
                 val retriever = MediaMetadataRetriever()
                 try {
-                    retriever.setDataSource(context, uri)
+                    if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+                        retriever.setDataSource(uri.path)
+                    } else {
+                        retriever.setDataSource(context, uri)
+                    }
                     val timeUs = (localTimeSec.coerceAtLeast(0f) * 1_000_000f).toLong()
                     retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                 } finally {
                     retriever.release()
                 }
             } else {
-                context.contentResolver.openInputStream(uri)?.use { stream ->
-                    BitmapFactory.decodeStream(stream)
+                if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+                    BitmapFactory.decodeFile(uri.path)
+                } else {
+                    context.contentResolver.openInputStream(uri)?.use { stream ->
+                        BitmapFactory.decodeStream(stream)
+                    }
                 }
             }
         }.getOrNull()

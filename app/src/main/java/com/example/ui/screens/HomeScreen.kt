@@ -389,8 +389,8 @@ private fun ProjectCard(
     ) {
         Box(
             modifier = Modifier
-                .width(96.dp)
-                .height(64.dp)
+                .width(84.dp)
+                .height(58.dp)
                 .clip(RoundedCornerShape(12.dp))
                 .background(StudioSurface)
         ) {
@@ -414,11 +414,13 @@ private fun ProjectCard(
                     text = formatDurationShort(project.totalDurationSec),
                     fontFamily = JetBrainsMonoFontFamily,
                     fontSize = 9.sp,
+                    maxLines = 1,
+                    softWrap = false,
                     color = StudioNeon
                 )
             }
         }
-        Spacer(modifier = Modifier.width(12.dp))
+        Spacer(modifier = Modifier.width(10.dp))
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(
                 text = project.name,
@@ -427,24 +429,38 @@ private fun ProjectCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
                 Text(
                     text = project.settings.aspectRatio.label,
                     fontFamily = JetBrainsMonoFontFamily,
                     fontSize = 10.sp,
-                    color = StudioNeon
+                    color = StudioNeon,
+                    maxLines = 1,
+                    softWrap = false
                 )
-                Text("•", color = StudioTextMuted, fontSize = 10.sp)
+                Text("•", color = StudioTextMuted, fontSize = 10.sp, maxLines = 1, softWrap = false)
                 Text(
                     text = "${project.clips.size} clips",
                     style = MaterialTheme.typography.bodySmall,
-                    color = StudioTextSecondary
+                    fontSize = 10.sp,
+                    color = StudioTextSecondary,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
-                Text("•", color = StudioTextMuted, fontSize = 10.sp)
+                Text("•", color = StudioTextMuted, fontSize = 10.sp, maxLines = 1, softWrap = false)
                 Text(
                     text = "${project.settings.fps} FPS",
                     style = MaterialTheme.typography.bodySmall,
-                    color = TrackAudioColor
+                    fontSize = 10.sp,
+                    color = TrackAudioColor,
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
         }

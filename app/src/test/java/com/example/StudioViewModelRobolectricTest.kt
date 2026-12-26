@@ -125,4 +125,78 @@ class StudioViewModelRobolectricTest {
         val roundTripped = ProjectJsonCodec.decodeProject(jsonFile.readText(Charsets.UTF_8))
         assertEquals(demo.name, roundTripped.name)
     }
+
+    @Test
+    fun multi_video_import_copies_unique_internal_files_in_order() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = StudioViewModel(app)
+
+        // Start with a fresh empty project
+        val emptyProject = createStarterDemoProject().copy(
+            id = "multi_import_test",
+            name = "Multi Import Test",
+            mediaAssets = emptyList(),
+            clips = emptyList()
+        )
+        vm.openProject(emptyProject)
+
+        // Create 3 distinct temporary video source files with distinct content
+        val srcFiles = listOf("video_one.mp4", "video_two.mp4", "video_three.mp4").mapIndexed { idx, name ->
+            java.io.File(app.cacheDir, name).apply {
+                writeBytes("FAKE_VIDEO_PAYLOAD_${idx + 1}_UNIQUE_DATA".toByteArray(Charsets.UTF_8))
+            }
+        }
+        val uris = srcFiles.map { android.net.Uri.fromFile(it) }
+
+        val job = vm.importMediaUris(uris, com.example.model.MediaKind.VIDEO)
+        val deadline = System.currentTimeMillis() + 15_000L
+        while (!job.isCompleted && System.currentTimeMillis() < deadline) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            Thread.sleep(20)
+        }
+        assertTrue("importMediaUris should finish within timeout", job.isCompleted)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+        val project = vm.activeProject.value!!
+        assertEquals(3, project.mediaAssets.size)
+        assertEquals(3, project.clips.size)
+
+        // Unique asset IDs, unique clip IDs, and unique copied internal URIs
+        assertEquals(3, project.mediaAssets.map { it.id }.toSet().size)
+        assertEquals(3, project.clips.map { it.id }.toSet().size)
+        assertEquals(3, project.mediaAssets.map { it.uriString }.toSet().size)
+
+        // Every imported file exists inside app.filesDir/media with its own distinct payload in exact order
+        val expectedMediaDir = java.io.File(app.filesDir, "media").absolutePath
+        project.mediaAssets.forEachIndexed { idx, asset ->
+            assertEquals(srcFiles[idx].name, asset.name)
+            val parsed = android.net.Uri.parse(asset.uriString)
+            assertEquals("file", parsed.scheme)
+            val copiedFile = java.io.File(parsed.path!!)
+            assertTrue("Copied file must exist: ${copiedFile.absolutePath}", copiedFile.exists())
+            assertTrue("Copied file must live in internal media dir", copiedFile.absolutePath.startsWith(expectedMediaDir))
+            val content = copiedFile.readText(Charsets.UTF_8)
+            assertEquals("FAKE_VIDEO_PAYLOAD_${idx + 1}_UNIQUE_DATA", content)
+        }
+
+        // Clips must be mapped to assets 1->2->3 sequentially with zero overlap
+        val orderedClips = project.clips.sortedBy { it.startTime }
+        for (i in 0 until 3) {
+            assertEquals(project.mediaAssets[i].id, orderedClips[i].assetId)
+            if (i > 0) {
+                assertEquals(orderedClips[i - 1].endTime, orderedClips[i].startTime, 0.001f)
+            }
+        }
+        assertEquals(0f, orderedClips[0].startTime, 0.001f)
+
+        // Undo reverts the entire 3-clip import batch in one step
+        assertTrue(vm.canUndo.value)
+        vm.undo()
+        assertEquals(0, vm.activeProject.value!!.clips.size)
+        assertEquals(0, vm.activeProject.value!!.mediaAssets.size)
+
+        // Clean up temp source files
+        srcFiles.forEach { it.delete() }
+    }
 }
+

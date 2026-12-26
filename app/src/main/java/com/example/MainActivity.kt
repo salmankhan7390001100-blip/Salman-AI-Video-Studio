@@ -82,11 +82,11 @@ fun SalmanStudioApp(viewModel: StudioViewModel = viewModel()) {
         }
     }
 
-    // Zero-permission Android Photo Picker for images & videos
+    // Zero-permission Android Photo Picker for up to 10 images & videos in selection order
     val visualPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) viewModel.importMediaUri(uri, MediaKind.VIDEO)
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 10)
+    ) { uris ->
+        if (uris.isNotEmpty()) viewModel.importMediaUris(uris, MediaKind.VIDEO)
     }
 
     val audioPickerLauncher = rememberLauncherForActivityResult(

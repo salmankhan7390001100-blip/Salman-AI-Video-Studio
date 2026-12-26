@@ -27,6 +27,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -129,7 +130,12 @@ fun PreviewStage(
         if (!uriStr.isNullOrBlank()) {
             val player = runCatching {
                 android.media.MediaPlayer().apply {
-                    setDataSource(audioContext, Uri.parse(uriStr))
+                    val uri = Uri.parse(uriStr)
+                    if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+                        setDataSource(uri.path)
+                    } else {
+                        setDataSource(audioContext, uri)
+                    }
                     prepare()
                 }
             }.getOrNull()
@@ -161,20 +167,25 @@ fun PreviewStage(
         }
     }
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
             .background(StudioPanel)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = 4.dp, vertical = 4.dp),
         contentAlignment = Alignment.Center
     ) {
+        val availW = maxWidth
+        val availH = maxHeight
+        val containerRatio = if (availH > 0.dp) availW / availH else ratio
+        val previewW = if (ratio >= containerRatio) availW else availH * ratio
+        val previewH = if (ratio >= containerRatio) availW / ratio else availH
+
         BoxWithConstraints(
             modifier = Modifier
-                .aspectRatio(ratio)
-                .fillMaxHeight()
-                .clip(RoundedCornerShape(12.dp))
+                .size(width = previewW, height = previewH)
+                .clip(RoundedCornerShape(10.dp))
                 .background(Color(project.settings.backgroundColorHex))
-                .border(1.dp, StudioBorder, RoundedCornerShape(12.dp))
+                .border(1.dp, StudioBorder, RoundedCornerShape(10.dp))
         ) {
             val stageWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
             val stageHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
@@ -211,15 +222,17 @@ fun PreviewStage(
             } else {
                 activeVisualClips.forEach { clip ->
                     val asset = project.mediaAssets.firstOrNull { it.id == clip.assetId }
-                    LiveVisualClipLayer(
-                        clip = clip,
-                        asset = asset,
-                        playheadSec = playheadSec,
-                        isPlaying = isPlaying,
-                        stageWidthPx = stageWidthPx,
-                        stageHeightPx = stageHeightPx,
-                        onClick = { onSelectClip(clip.id) }
-                    )
+                    key(clip.id, asset?.id, asset?.uriString) {
+                        LiveVisualClipLayer(
+                            clip = clip,
+                            asset = asset,
+                            playheadSec = playheadSec,
+                            isPlaying = isPlaying,
+                            stageWidthPx = stageWidthPx,
+                            stageHeightPx = stageHeightPx,
+                            onClick = { onSelectClip(clip.id) }
+                        )
+                    }
                 }
             }
 
@@ -434,26 +447,51 @@ private fun LiveVisualClipLayer(
                     AndroidView(
                         factory = { ctx ->
                             VideoView(ctx).apply {
-                                setVideoURI(videoUri)
-                                setOnPreparedListener { mp ->
-                                    mp.setVolume(
-                                        if (clip.muted) 0f else clip.volume.coerceIn(0f, 1f),
-                                        if (clip.muted) 0f else clip.volume.coerceIn(0f, 1f)
-                                    )
-                                    runCatching { seekTo(targetMs) }
-                                    if (isPlaying) start()
-                                }
+                                val playerState = VideoPlayerState()
+                                tag = playerState
+                                playerState.pendingSeekMs = targetMs
+                                playerState.pendingPlay = isPlaying
+                                playerState.pendingMuted = clip.muted
+                                playerState.pendingVolume = clip.volume.coerceIn(0f, 1f)
+                                loadVideoSource(this, videoUri, asset.uriString, playerState)
                             }
                         },
                         update = { vv ->
+                            val playerState = (vv.tag as? VideoPlayerState) ?: VideoPlayerState().also { vv.tag = it }
+                            val vol = if (clip.muted) 0f else clip.volume.coerceIn(0f, 1f)
+                            playerState.pendingSeekMs = targetMs
+                            playerState.pendingPlay = isPlaying
+                            playerState.pendingMuted = clip.muted
+                            playerState.pendingVolume = vol
+
+                            if (playerState.loadedUri != asset.uriString) {
+                                loadVideoSource(vv, videoUri, asset.uriString, playerState)
+                                return@AndroidView
+                            }
+
+                            if (!playerState.prepared) return@AndroidView
+
+                            runCatching { playerState.mediaPlayer?.setVolume(vol, vol) }
+
+                            val maxDurMs = runCatching { playerState.mediaPlayer?.duration ?: 0 }.getOrDefault(0)
+                            val clampedTarget = if (maxDurMs > 0) targetMs.coerceIn(0, (maxDurMs - 50).coerceAtLeast(0)) else targetMs
+                            val seekThresholdMs = if (isPlaying) 450 else 120
+                            val currentPos = runCatching { vv.currentPosition }.getOrDefault(0)
+                            if (abs(currentPos - clampedTarget) > seekThresholdMs) {
+                                runCatching { vv.seekTo(clampedTarget) }
+                            }
                             if (isPlaying && !vv.isPlaying) {
                                 runCatching { vv.start() }
                             } else if (!isPlaying && vv.isPlaying) {
                                 runCatching { vv.pause() }
                             }
-                            if (abs(vv.currentPosition - targetMs) > 650) {
-                                runCatching { vv.seekTo(targetMs) }
-                            }
+                        },
+                        onRelease = { vv ->
+                            val playerState = vv.tag as? VideoPlayerState
+                            playerState?.prepared = false
+                            playerState?.loadedUri = ""
+                            playerState?.mediaPlayer = null
+                            runCatching { vv.stopPlayback() }
                         },
                         modifier = Modifier.fillMaxSize()
                     )
@@ -536,3 +574,52 @@ private fun LiveVisualClipLayer(
         }
     }
 }
+
+private class VideoPlayerState(
+    var loadedUri: String = "",
+    var prepared: Boolean = false,
+    var pendingSeekMs: Int = 0,
+    var pendingPlay: Boolean = false,
+    var pendingMuted: Boolean = false,
+    var pendingVolume: Float = 1f,
+    var mediaPlayer: android.media.MediaPlayer? = null
+)
+
+private fun loadVideoSource(
+    videoView: VideoView,
+    videoUri: Uri,
+    uriString: String,
+    state: VideoPlayerState
+) {
+    state.loadedUri = uriString
+    state.prepared = false
+    state.mediaPlayer = null
+    runCatching { videoView.stopPlayback() }
+
+    videoView.setOnErrorListener { _, _, _ ->
+        state.prepared = false
+        true
+    }
+    videoView.setOnPreparedListener { mp ->
+        if (state.loadedUri != uriString) return@setOnPreparedListener
+        state.mediaPlayer = mp
+        state.prepared = true
+        val vol = if (state.pendingMuted) 0f else state.pendingVolume.coerceIn(0f, 1f)
+        runCatching { mp.setVolume(vol, vol) }
+        val maxDur = runCatching { mp.duration }.getOrDefault(0)
+        val target = if (maxDur > 0) state.pendingSeekMs.coerceIn(0, (maxDur - 50).coerceAtLeast(0)) else state.pendingSeekMs
+        runCatching { videoView.seekTo(target) }
+        if (state.pendingPlay) {
+            runCatching { videoView.start() }
+        }
+    }
+
+    runCatching {
+        if (videoUri.scheme == "file" && !videoUri.path.isNullOrBlank()) {
+            videoView.setVideoPath(videoUri.path)
+        } else {
+            videoView.setVideoURI(videoUri)
+        }
+    }
+}
+
