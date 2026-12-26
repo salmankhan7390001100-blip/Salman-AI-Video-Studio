@@ -10,11 +10,13 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -30,6 +32,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Lock
@@ -37,16 +41,19 @@ import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
-import androidx.compose.material.icons.rounded.VolumeOff
-import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -56,6 +63,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -65,6 +73,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.example.model.MediaAsset
 import com.example.model.MediaKind
 import com.example.model.TimelineClip
@@ -86,7 +95,9 @@ import com.example.ui.theme.TrackOverlayColor
 import com.example.ui.theme.TrackTextColor
 import com.example.ui.theme.TrackVideoColor
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
@@ -95,7 +106,7 @@ private object TimelineThumbCache {
     private val cache = mutableMapOf<String, List<ImageBitmap>>()
     fun get(key: String): List<ImageBitmap>? = synchronized(cache) { cache[key] }
     fun put(key: String, frames: List<ImageBitmap>) = synchronized(cache) {
-        if (cache.size > 40) cache.remove(cache.keys.first())
+        if (cache.size > 48) cache.remove(cache.keys.first())
         cache[key] = frames
     }
 }
@@ -185,11 +196,13 @@ private fun scaleThumb(src: Bitmap, targetHeightPx: Int): Bitmap {
 fun TimelinePanel(
     project: VideoProject,
     playheadSec: Float,
+    isPlaying: Boolean,
     selectedClipId: String?,
     zoomPxPerSec: Float,
     onSeek: (Float) -> Unit,
     onSelectClip: (String) -> Unit,
     onMoveClip: (String, Float) -> Unit,
+    onReorderVideoClip: (String, Int) -> Unit,
     onToggleMute: (String) -> Unit,
     onToggleHidden: (String) -> Unit,
     onToggleLock: (String) -> Unit,
@@ -197,12 +210,18 @@ fun TimelinePanel(
 ) {
     val density = LocalDensity.current
     val scrollState = rememberScrollState()
-    val totalSeconds = (project.totalDurationSec + 8f).coerceAtLeast(18f)
+    val maxDurationSec = project.totalDurationSec.coerceAtLeast(0f)
+    val rulerTotalSec = maxDurationSec.coerceAtLeast(1f)
     val secToPx = zoomPxPerSec * (density.density / 2f).coerceAtLeast(1f)
-    val timelineWidthDp = with(density) { (totalSeconds * secToPx).toDp() }
+    val contentWidthDp = with(density) { (rulerTotalSec * secToPx).toDp() }
     val trackHeight = 48.dp
-    val headerWidth = 78.dp
+    val headerWidth = 74.dp
     val rulerHeight = 24.dp
+
+    // Ordered main video clips for magnetic drag-to-reorder
+    val orderedVideoClips = remember(project.clips) {
+        project.clips.filter { it.kind == TrackKind.VIDEO }.sortedBy { it.startTime }
+    }
 
     Row(
         modifier = modifier
@@ -244,130 +263,166 @@ fun TimelinePanel(
             }
         }
 
-        // Scrollable right track lanes & ruler
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .horizontalScroll(scrollState)
+        // Right CapCut-style timeline: fixed red center playhead, scrollable track content
+        BoxWithConstraints(
+            modifier = Modifier.weight(1f)
         ) {
-            Box(modifier = Modifier.width(timelineWidthDp)) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    // Time Ruler (tap or drag to scrub playhead)
-                    Box(
-                        modifier = Modifier
-                            .height(rulerHeight)
-                            .fillMaxWidth()
-                            .background(StudioSurface)
-                            .pointerInput(zoomPxPerSec) {
-                                detectTapGestures { offset ->
-                                    onSeek((offset.x / secToPx).coerceAtLeast(0f))
-                                }
-                            }
-                            .pointerInput(zoomPxPerSec) {
-                                detectHorizontalDragGestures { change, _ ->
-                                    change.consume()
-                                    onSeek((change.position.x / secToPx).coerceAtLeast(0f))
-                                }
-                            }
-                    ) {
-                        val tickCount = ceil(totalSeconds).toInt()
-                        Canvas(modifier = Modifier.fillMaxSize()) {
-                            for (sec in 0..tickCount) {
-                                val x = sec * secToPx
-                                drawLine(
-                                    color = StudioBorder,
-                                    start = Offset(x, size.height * 0.45f),
-                                    end = Offset(x, size.height),
-                                    strokeWidth = 1.5f
-                                )
-                                val halfX = (sec + 0.5f) * secToPx
-                                drawLine(
-                                    color = StudioBorder.copy(alpha = 0.55f),
-                                    start = Offset(halfX, size.height * 0.72f),
-                                    end = Offset(halfX, size.height),
-                                    strokeWidth = 1f
-                                )
-                            }
-                        }
-                        for (sec in 0..ceil(totalSeconds).toInt() step 2) {
-                            Text(
-                                text = "${sec}s",
-                                fontFamily = JetBrainsMonoFontFamily,
-                                fontSize = 9.sp,
-                                color = StudioTextSecondary,
-                                modifier = Modifier
-                                    .offset { IntOffset((sec * secToPx + 4f).roundToInt(), 2) }
-                            )
+            val halfViewportDp = maxWidth / 2
+            val totalHeight = rulerHeight + trackHeight * project.tracks.size
+
+            // 1) User drags timeline left/right -> smoothly update playheadSec to exact position under center line
+            LaunchedEffect(scrollState, secToPx, maxDurationSec) {
+                snapshotFlow { scrollState.value to scrollState.isScrollInProgress }
+                    .distinctUntilChanged()
+                    .collect { (px, isDragging) ->
+                        if (isDragging && secToPx > 0f) {
+                            val sec = (px / secToPx).coerceIn(0f, maxDurationSec)
+                            onSeek(sec)
                         }
                     }
+            }
 
-                    // Track lanes
-                    project.tracks.sortedBy { it.order }.forEach { track ->
-                        val trackClips = project.clips.filter { it.trackId == track.id }
+            // 2) Playback / Rewind / Step / Split moves timeline smoothly under fixed red center playhead
+            LaunchedEffect(playheadSec, secToPx, isPlaying, scrollState.maxValue) {
+                if (!scrollState.isScrollInProgress) {
+                    val targetPx = (playheadSec * secToPx).roundToInt().coerceIn(0, scrollState.maxValue)
+                    if (abs(scrollState.value - targetPx) > 1) {
+                        scrollState.scrollTo(targetPx)
+                    }
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(totalHeight)
+                    .horizontalScroll(scrollState)
+            ) {
+                // Half-viewport start/end padding puts 0:00 and totalDuration directly at the center red line
+                Box(
+                    modifier = Modifier
+                        .padding(horizontal = halfViewportDp)
+                        .width(contentWidthDp)
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        // Time Ruler (tap jumps playhead directly under center line)
                         Box(
                             modifier = Modifier
-                                .height(trackHeight)
+                                .height(rulerHeight)
                                 .fillMaxWidth()
-                                .background(
-                                    if (track.order % 2 == 0) Color(0xFF070C18) else Color(0xFF090F1E)
-                                )
-                                .border(width = 0.5.dp, color = StudioBorder.copy(alpha = 0.6f))
-                                .pointerInput(zoomPxPerSec) {
+                                .background(StudioSurface)
+                                .pointerInput(secToPx, maxDurationSec) {
                                     detectTapGestures { offset ->
-                                        onSeek((offset.x / secToPx).coerceAtLeast(0f))
+                                        onSeek((offset.x / secToPx).coerceIn(0f, maxDurationSec))
                                     }
                                 }
                         ) {
-                            trackClips.forEach { clip ->
-                                key(clip.id) {
-                                    val asset = remember(clip.assetId, project.mediaAssets) {
-                                        project.mediaAssets.firstOrNull { it.id == clip.assetId }
+                            val tickCount = ceil(rulerTotalSec).toInt()
+                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                for (sec in 0..tickCount) {
+                                    val x = (sec * secToPx).coerceAtMost(size.width)
+                                    drawLine(
+                                        color = StudioBorder,
+                                        start = Offset(x, size.height * 0.45f),
+                                        end = Offset(x, size.height),
+                                        strokeWidth = 1.5f
+                                    )
+                                    val halfX = (sec + 0.5f) * secToPx
+                                    if (halfX < size.width) {
+                                        drawLine(
+                                            color = StudioBorder.copy(alpha = 0.55f),
+                                            start = Offset(halfX, size.height * 0.72f),
+                                            end = Offset(halfX, size.height),
+                                            strokeWidth = 1f
+                                        )
                                     }
-                                    TimelineClipBlock(
-                                        clip = clip,
-                                        asset = asset,
-                                        selected = clip.id == selectedClipId,
-                                        locked = track.locked,
-                                        secToPx = secToPx,
-                                        waveformPeaks = asset?.waveformPeaks.orEmpty(),
-                                        onSelect = { onSelectClip(clip.id) },
-                                        onDragDeltaSec = { dt -> onMoveClip(clip.id, dt) }
+                                }
+                            }
+                            for (sec in 0..tickCount step 2) {
+                                if (sec * secToPx <= with(density) { contentWidthDp.toPx() }) {
+                                    Text(
+                                        text = "${sec}s",
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontSize = 9.sp,
+                                        color = StudioTextSecondary,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.offset {
+                                            IntOffset((sec * secToPx + 3f).roundToInt(), 2)
+                                        }
                                     )
                                 }
                             }
                         }
+
+                        // Track lanes
+                        project.tracks.sortedBy { it.order }.forEach { track ->
+                            val trackClips = project.clips.filter { it.trackId == track.id }
+                            Box(
+                                modifier = Modifier
+                                    .height(trackHeight)
+                                    .fillMaxWidth()
+                                    .background(
+                                        if (track.order % 2 == 0) Color(0xFF070C18) else Color(0xFF090F1E)
+                                    )
+                                    .border(width = 0.5.dp, color = StudioBorder.copy(alpha = 0.6f))
+                                    .pointerInput(secToPx, maxDurationSec) {
+                                        detectTapGestures { offset ->
+                                            onSeek((offset.x / secToPx).coerceIn(0f, maxDurationSec))
+                                        }
+                                    }
+                            ) {
+                                trackClips.forEach { clip ->
+                                    key(clip.id) {
+                                        val asset = remember(clip.assetId, project.mediaAssets) {
+                                            project.mediaAssets.firstOrNull { it.id == clip.assetId }
+                                        }
+                                        TimelineClipBlock(
+                                            clip = clip,
+                                            asset = asset,
+                                            selected = clip.id == selectedClipId,
+                                            locked = track.locked,
+                                            secToPx = secToPx,
+                                            waveformPeaks = asset?.waveformPeaks.orEmpty(),
+                                            orderedVideoClips = orderedVideoClips,
+                                            onSelect = { onSelectClip(clip.id) },
+                                            onDragDeltaSec = { dt -> onMoveClip(clip.id, dt) },
+                                            onReorderVideoClip = onReorderVideoClip
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
+            }
 
-                // Vertical Playhead Indicator Line + Scrub Handle
-                val playheadX = (playheadSec * secToPx).roundToInt()
+            // Fixed Center Red Playhead Line (CapCut style)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .width(20.dp)
+                    .height(totalHeight)
+                    .zIndex(10f),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                Canvas(
+                    modifier = Modifier.size(14.dp)
+                ) {
+                    val path = Path().apply {
+                        moveTo(0f, 0f)
+                        lineTo(size.width, 0f)
+                        lineTo(size.width / 2f, size.height * 0.9f)
+                        close()
+                    }
+                    drawPath(path, color = StudioPlayhead)
+                }
                 Box(
                     modifier = Modifier
-                        .offset { IntOffset(playheadX - 10, 0) }
-                        .width(20.dp)
-                        .height(rulerHeight + trackHeight * project.tracks.size)
-                ) {
-                    Canvas(
-                        modifier = Modifier
-                            .size(16.dp)
-                            .align(Alignment.TopCenter)
-                    ) {
-                        val path = Path().apply {
-                            moveTo(0f, 0f)
-                            lineTo(size.width, 0f)
-                            lineTo(size.width / 2f, size.height * 0.85f)
-                            close()
-                        }
-                        drawPath(path, color = StudioPlayhead)
-                    }
-                    Box(
-                        modifier = Modifier
-                            .width(2.dp)
-                            .fillMaxHeight()
-                            .align(Alignment.TopCenter)
-                            .background(StudioPlayhead)
-                    )
-                }
+                        .width(2.5.dp)
+                        .fillMaxHeight()
+                        .background(StudioPlayhead)
+                )
             }
         }
     }
@@ -448,8 +503,8 @@ private fun TrackHeaderCell(
         ) {
             Icon(
                 imageVector = when {
-                    track.kind == TrackKind.AUDIO && track.muted -> Icons.Rounded.VolumeOff
-                    track.kind == TrackKind.AUDIO -> Icons.Rounded.VolumeUp
+                    track.kind == TrackKind.AUDIO && track.muted -> Icons.AutoMirrored.Rounded.VolumeOff
+                    track.kind == TrackKind.AUDIO -> Icons.AutoMirrored.Rounded.VolumeUp
                     track.hidden -> Icons.Rounded.VisibilityOff
                     track.locked -> Icons.Rounded.Lock
                     else -> Icons.Rounded.Visibility
@@ -470,16 +525,23 @@ private fun TimelineClipBlock(
     locked: Boolean,
     secToPx: Float,
     waveformPeaks: List<Float>,
+    orderedVideoClips: List<TimelineClip>,
     onSelect: () -> Unit,
-    onDragDeltaSec: (Float) -> Unit
+    onDragDeltaSec: (Float) -> Unit,
+    onReorderVideoClip: (String, Int) -> Unit
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
     val leftPx = (clip.startTime * secToPx).roundToInt()
-    val widthDp = with(density) { (clip.duration * secToPx).coerceAtLeast(36f).toDp() }
+    val widthPx = (clip.duration * secToPx).coerceAtLeast(36f)
+    val widthDp = with(density) { widthPx.toDp() }
     val baseColor = Color(clip.accentHex)
+    val isMainVideo = clip.kind == TrackKind.VIDEO
     val isVisualClip = clip.kind == TrackKind.VIDEO || clip.kind == TrackKind.OVERLAY
     val thumbCount = (widthDp.value / 40f).roundToInt().coerceIn(1, 10)
+
+    var isReordering by remember(clip.id) { mutableStateOf(false) }
+    var dragOffsetX by remember(clip.id) { mutableFloatStateOf(0f) }
 
     // Load real video/image thumbnail frames asynchronously off the UI thread
     val filmstripFrames by produceState<List<ImageBitmap>>(
@@ -503,25 +565,60 @@ private fun TimelineClipBlock(
     Box(
         modifier = Modifier
             .offset { IntOffset(leftPx, 4) }
+            .zIndex(if (isReordering) 5f else if (selected) 2f else 0f)
+            .graphicsLayer {
+                translationX = if (isReordering) dragOffsetX else 0f
+                scaleX = if (isReordering) 1.04f else 1f
+                scaleY = if (isReordering) 1.06f else 1f
+                alpha = if (isReordering) 0.9f else 1f
+            }
             .width(widthDp)
             .height(40.dp)
             .clip(RoundedCornerShape(7.dp))
             .background(baseColor.copy(alpha = if (selected) 0.42f else 0.25f))
             .border(
-                width = if (selected) 2.dp else 1.dp,
-                color = if (selected) StudioNeon else baseColor.copy(alpha = 0.7f),
+                width = if (isReordering) 2.5.dp else if (selected) 2.dp else 1.dp,
+                color = if (isReordering) StudioPlayhead else if (selected) StudioNeon else baseColor.copy(alpha = 0.7f),
                 shape = RoundedCornerShape(7.dp)
             )
             .clickable(onClick = onSelect)
             .then(
-                if (!locked) {
-                    Modifier.pointerInput(clip.id, secToPx) {
+                when {
+                    locked -> Modifier
+                    isMainVideo -> Modifier.pointerInput(clip.id, orderedVideoClips, secToPx) {
+                        // Magnetic reorder: normal swipe scrubs timeline; long-press drags to reorder clip slot
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = {
+                                onSelect()
+                                isReordering = true
+                                dragOffsetX = 0f
+                            },
+                            onDragEnd = {
+                                val draggedCenterSec = clip.startTime + clip.duration * 0.5f + dragOffsetX / secToPx
+                                val targetIdx = orderedVideoClips.indexOfFirst { other ->
+                                    draggedCenterSec < other.startTime + other.duration * 0.5f
+                                }.let { if (it < 0) orderedVideoClips.lastIndex else it }
+                                isReordering = false
+                                dragOffsetX = 0f
+                                onReorderVideoClip(clip.id, targetIdx)
+                            },
+                            onDragCancel = {
+                                isReordering = false
+                                dragOffsetX = 0f
+                            },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                dragOffsetX += dragAmount.x
+                            }
+                        )
+                    }
+                    else -> Modifier.pointerInput(clip.id, secToPx) {
                         detectHorizontalDragGestures { change, dragAmount ->
                             change.consume()
                             onDragDeltaSec(dragAmount / secToPx)
                         }
                     }
-                } else Modifier
+                }
             )
     ) {
         // Real video/image filmstrip frames tiled across clip like CapCut

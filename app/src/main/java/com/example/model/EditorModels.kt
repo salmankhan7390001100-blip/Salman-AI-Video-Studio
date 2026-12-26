@@ -79,10 +79,14 @@ enum class TextFontOption(val label: String) {
     URDU_ARABIC("Urdu / Arabic")
 }
 
-enum class ExportResolution(val label: String, val heightPx: Int) {
-    HD_720("720p HD", 720),
-    FHD_1080("1080p Full HD", 1080),
-    UHD_4K("4K Preview", 1440)
+enum class ClipFitMode(val label: String) {
+    FILL("Fill"),
+    FIT("Fit")
+}
+
+enum class ExportResolution(val label: String, val shortSidePx: Int, val bitrateBps: Int) {
+    HD_720("720p HD", 720, 3_000_000),
+    FHD_1080("1080p FHD", 1080, 5_500_000)
 }
 
 enum class AiEditStyle(val label: String, val description: String) {
@@ -200,7 +204,8 @@ data class TimelineClip(
     val chromaKey: ChromaKeyConfig = ChromaKeyConfig(),
     val mask: MaskConfig = MaskConfig(),
     val keyframes: KeyframeChannels = KeyframeChannels(),
-    val text: TextStyleConfig? = null
+    val text: TextStyleConfig? = null,
+    val fitMode: ClipFitMode = ClipFitMode.FILL
 ) {
     val endTime: Float get() = startTime + duration
 }
@@ -247,7 +252,13 @@ data class VideoProject(
     val mediaAssets: List<MediaAsset> = emptyList()
 ) {
     val totalDurationSec: Float
-        get() = clips.maxOfOrNull { it.endTime }?.coerceAtLeast(1f) ?: 10f
+        get() {
+            val videoClips = clips.filter { it.kind == TrackKind.VIDEO }
+            if (videoClips.isNotEmpty()) {
+                return videoClips.sumOf { it.duration.coerceAtLeast(0f).toDouble() }.toFloat()
+            }
+            return clips.maxOfOrNull { it.endTime }?.coerceAtLeast(0f) ?: 0f
+        }
 }
 
 fun defaultTracks(): List<TimelineTrack> = listOf(

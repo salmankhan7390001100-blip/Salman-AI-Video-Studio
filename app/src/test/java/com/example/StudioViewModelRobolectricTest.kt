@@ -198,5 +198,49 @@ class StudioViewModelRobolectricTest {
         // Clean up temp source files
         srcFiles.forEach { it.delete() }
     }
+
+    @Test
+    fun magnetic_timeline_viewmodel_invariants() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = StudioViewModel(app)
+        val demo = createStarterDemoProject()
+        vm.openProject(demo)
+
+        // Add a third video clip to verify ripple delete & speed ripple
+        vm.addDemoSceneClip(isStudio = false)
+        val videoBefore = vm.activeProject.value!!.clips.filter { it.kind == com.example.model.TrackKind.VIDEO }.sortedBy { it.startTime }
+        assertEquals(3, videoBefore.size)
+        assertEquals(0f, videoBefore[0].startTime, 0.001f)
+        assertEquals(videoBefore[0].endTime, videoBefore[1].startTime, 0.001f)
+        assertEquals(videoBefore[1].endTime, videoBefore[2].startTime, 0.001f)
+
+        // Main video clip must NOT drag freely into a gap
+        val startBeforeDrag = videoBefore[1].startTime
+        vm.moveClipBy(videoBefore[1].id, deltaSec = 50f)
+        val afterAttemptedFreeDrag = vm.activeProject.value!!.clips.first { it.id == videoBefore[1].id }
+        assertEquals(startBeforeDrag, afterAttemptedFreeDrag.startTime, 0.001f)
+
+        // Speed change shrinks clip 1 (2x) and closes gap automatically
+        vm.selectClip(videoBefore[0].id)
+        vm.setSelectedClipSpeed(2f)
+        val afterSpeed = vm.activeProject.value!!.clips.filter { it.kind == com.example.model.TrackKind.VIDEO }.sortedBy { it.startTime }
+        assertEquals(2.5f, afterSpeed[0].duration, 0.01f)
+        assertEquals(2.5f, afterSpeed[1].startTime, 0.01f)
+
+        // Ripple delete middle clip closes gap immediately
+        vm.selectClip(afterSpeed[1].id)
+        vm.deleteSelectedClip()
+        val afterDelete = vm.activeProject.value!!.clips.filter { it.kind == com.example.model.TrackKind.VIDEO }.sortedBy { it.startTime }
+        assertEquals(2, afterDelete.size)
+        assertEquals(0f, afterDelete[0].startTime, 0.001f)
+        assertEquals(afterDelete[0].endTime, afterDelete[1].startTime, 0.001f)
+        assertEquals(afterDelete.sumOf { it.duration.toDouble() }.toFloat(), vm.activeProject.value!!.totalDurationSec, 0.01f)
+
+        // Fit/Fill toggle persists cleanly in JSON
+        vm.selectClip(afterDelete[0].id)
+        vm.setSelectedClipFitMode(com.example.model.ClipFitMode.FIT)
+        val decoded = ProjectJsonCodec.decodeProject(ProjectJsonCodec.encodeProject(vm.activeProject.value!!))
+        assertEquals(com.example.model.ClipFitMode.FIT, decoded.clips.first { it.id == afterDelete[0].id }.fitMode)
+    }
 }
 

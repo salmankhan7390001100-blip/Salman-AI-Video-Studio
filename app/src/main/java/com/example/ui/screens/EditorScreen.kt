@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.AspectRatioPreset
 import com.example.model.BrandLogoSettings
+import com.example.model.ClipFitMode
 import com.example.model.MediaAsset
 import com.example.model.TimelineClip
 import com.example.model.VideoProject
@@ -100,6 +101,7 @@ fun EditorScreen(
     onSetZoom: (Float) -> Unit,
     onSelectClip: (String?) -> Unit,
     onMoveClip: (String, Float) -> Unit,
+    onReorderVideoClip: (String, Int) -> Unit,
     onToggleTrackMute: (String) -> Unit,
     onToggleTrackHidden: (String) -> Unit,
     onToggleTrackLock: (String) -> Unit,
@@ -113,6 +115,9 @@ fun EditorScreen(
     onDelete: () -> Unit,
     onAddText: (String, Boolean) -> Unit,
     onUpdateClip: (Boolean, (TimelineClip) -> TimelineClip) -> Unit,
+    onSetClipSpeed: (Float) -> Unit,
+    onSetClipDuration: (Float) -> Unit,
+    onSetClipFitMode: (ClipFitMode) -> Unit,
     onAddKeyframe: () -> Unit,
     onClearKeyframes: () -> Unit,
     onUpdateBranding: ((BrandLogoSettings) -> BrandLogoSettings) -> Unit
@@ -280,15 +285,17 @@ fun EditorScreen(
             }
         }
 
-        // Scrollable Multi-Track Timeline
+        // Scrollable Multi-Track Magnetic Timeline (CapCut-style center red playhead)
         TimelinePanel(
             project = project,
             playheadSec = playheadSec,
+            isPlaying = isPlaying,
             selectedClipId = selectedClipId,
             zoomPxPerSec = zoomPxPerSec,
             onSeek = onSeek,
             onSelectClip = { onSelectClip(it) },
             onMoveClip = onMoveClip,
+            onReorderVideoClip = onReorderVideoClip,
             onToggleMute = onToggleTrackMute,
             onToggleHidden = onToggleTrackHidden,
             onToggleLock = onToggleTrackLock
@@ -309,6 +316,9 @@ fun EditorScreen(
             onDelete = onDelete,
             onAddText = onAddText,
             onUpdateClip = onUpdateClip,
+            onSetClipSpeed = onSetClipSpeed,
+            onSetClipDuration = onSetClipDuration,
+            onSetClipFitMode = onSetClipFitMode,
             onAddKeyframe = onAddKeyframe,
             onClearKeyframes = onClearKeyframes,
             onUpdateBranding = onUpdateBranding

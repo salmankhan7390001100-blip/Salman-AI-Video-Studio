@@ -4,7 +4,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -22,6 +21,7 @@ import androidx.compose.material.icons.rounded.DataObject
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -36,7 +36,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -51,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import com.example.export.VideoExporter
 import com.example.model.ExportResolution
 import com.example.model.VideoProject
+import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.StudioAccent
 import com.example.ui.theme.StudioBorder
 import com.example.ui.theme.StudioError
@@ -64,6 +64,7 @@ import com.example.ui.theme.TrackAudioColor
 import com.example.ui.theme.TrackTextColor
 import com.example.utils.formatDurationShort
 import com.example.viewmodel.ExportState
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -78,8 +79,9 @@ fun ExportSheet(
 ) {
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    // Default fast export: 720p HD @ 30 FPS hardware accelerated
     var resolution by remember { mutableStateOf(ExportResolution.HD_720) }
-    var fps by remember { mutableIntStateOf(24) }
+    val fps = 30
     var watermark by remember { mutableStateOf(project.branding.showWatermarkInExport) }
 
     ModalBottomSheet(
@@ -102,9 +104,9 @@ fun ExportSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column {
-                    Text("Export Studio", style = MaterialTheme.typography.headlineMedium, color = StudioTextPrimary)
+                    Text("Export Video", style = MaterialTheme.typography.headlineMedium, color = StudioTextPrimary)
                     Text(
-                        "${project.name} • ${project.settings.aspectRatio.label} • ${formatDurationShort(project.totalDurationSec)}",
+                        "${project.name} • ${project.settings.aspectRatio.label} • ${formatDurationShort(project.totalDurationSec)} • 30 FPS",
                         style = MaterialTheme.typography.bodySmall,
                         color = StudioTextSecondary
                     )
@@ -114,8 +116,12 @@ fun ExportSheet(
                 }
             }
 
-            // Resolution & FPS selectors
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Resolution (720p default / 1080p optional) + watermark toggle
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
                 ExportResolution.entries.forEach { res ->
                     StudioChip(
                         label = res.label,
@@ -123,31 +129,30 @@ fun ExportSheet(
                         onClick = { resolution = res }
                     )
                 }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(24, 30).forEach { targetFps ->
-                    StudioChip(
-                        label = "$targetFps FPS",
-                        selected = fps == targetFps,
-                        onClick = { fps = targetFps },
-                        accent = StudioAccent
-                    )
-                }
                 Spacer(modifier = Modifier.weight(1f))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("STV Logo", style = MaterialTheme.typography.bodySmall, color = StudioTextSecondary)
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Switch(
-                        checked = watermark,
-                        onCheckedChange = { watermark = it },
-                        colors = SwitchDefaults.colors(checkedThumbColor = StudioNeon)
-                    )
-                }
+                Text("30 FPS", fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.labelMedium, color = StudioAccent)
             }
 
-            // Status panel
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column {
+                    Text("Include Watermark (${project.branding.label})", style = MaterialTheme.typography.bodyMedium, color = StudioTextPrimary)
+                    Text("Saves directly to Gallery → Movies/SalmanAI", style = MaterialTheme.typography.bodySmall, color = StudioTextSecondary)
+                }
+                Switch(
+                    checked = watermark,
+                    onCheckedChange = { watermark = it },
+                    colors = SwitchDefaults.colors(checkedThumbColor = StudioNeon)
+                )
+            }
+
+            // Real-time progress / Done / Error panel
             when (exportState) {
                 is ExportState.Working -> {
+                    val pct = (exportState.progress.coerceIn(0f, 1f) * 100f).roundToInt()
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -157,7 +162,19 @@ fun ExportSheet(
                             .padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(exportState.status, style = MaterialTheme.typography.titleSmall, color = StudioNeon)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(exportState.status, style = MaterialTheme.typography.titleSmall, color = StudioNeon)
+                            Text(
+                                text = if (exportState.etaText.isNotBlank()) "$pct% • ${exportState.etaText}" else "$pct%",
+                                fontFamily = JetBrainsMonoFontFamily,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = StudioTextPrimary
+                            )
+                        }
                         LinearProgressIndicator(
                             progress = { exportState.progress.coerceIn(0f, 1f) },
                             color = StudioNeon,
@@ -166,9 +183,9 @@ fun ExportSheet(
                         )
                     }
                 }
+
                 is ExportState.Done -> {
-                    var galleryMessage by remember(exportState.file.absolutePath) { mutableStateOf<String?>(null) }
-                    val canSaveToGallery = exportState.mimeType.startsWith("video/") || exportState.mimeType.startsWith("image/")
+                    val canOpen = exportState.mimeType.startsWith("video/") || exportState.mimeType.startsWith("image/")
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -181,24 +198,32 @@ fun ExportSheet(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = StudioSuccess)
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text(exportState.label, style = MaterialTheme.typography.titleSmall, color = StudioTextPrimary)
-                        }
-                        if (galleryMessage != null) {
-                            Text(galleryMessage!!, style = MaterialTheme.typography.bodySmall, color = StudioNeon)
+                            Column {
+                                Text(
+                                    text = if (exportState.savedToGallery) "Saved to Gallery" else "Export Complete",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = StudioTextPrimary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = exportState.label,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = StudioTextSecondary
+                                )
+                            }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            if (canSaveToGallery) {
+                            if (canOpen) {
                                 NeonActionButton(
-                                    text = "Save Gallery",
-                                    icon = Icons.Rounded.Image,
+                                    text = "Open",
+                                    icon = Icons.Rounded.OpenInNew,
                                     onClick = {
-                                        val saved = VideoExporter.saveToGallery(
-                                            context,
-                                            exportState.file,
-                                            exportState.mimeType,
-                                            exportState.file.name
+                                        VideoExporter.openExportedMedia(
+                                            context = context,
+                                            galleryUri = exportState.galleryUri,
+                                            file = exportState.file,
+                                            mimeType = exportState.mimeType
                                         )
-                                        galleryMessage = if (saved) "Saved to Gallery/SalmanAIStudio" else "Use Share button to save file"
                                     },
                                     modifier = Modifier.weight(1f)
                                 )
@@ -207,34 +232,45 @@ fun ExportSheet(
                                 text = "Share",
                                 icon = Icons.Rounded.Share,
                                 onClick = {
-                                    VideoExporter.shareFile(context, exportState.file, exportState.mimeType, "Share ${project.name}")
+                                    VideoExporter.shareFile(
+                                        context = context,
+                                        file = exportState.file,
+                                        mimeType = exportState.mimeType,
+                                        chooserTitle = "Share ${project.name}",
+                                        galleryUri = exportState.galleryUri
+                                    )
                                 },
                                 modifier = Modifier.weight(1f)
                             )
                         }
                     }
                 }
+
                 is ExportState.Error -> {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
                             .background(StudioError.copy(alpha = 0.14f))
                             .border(1.dp, StudioError, RoundedCornerShape(14.dp))
                             .padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = StudioError)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(exportState.message, style = MaterialTheme.typography.bodyMedium, color = StudioTextPrimary)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = StudioError)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Export Error", style = MaterialTheme.typography.titleSmall, color = StudioError, fontWeight = FontWeight.Bold)
+                        }
+                        Text(exportState.message, style = MaterialTheme.typography.bodySmall, color = StudioTextPrimary)
                     }
                 }
+
                 ExportState.Idle -> Unit
             }
 
-            // Primary MP4 Render CTA
+            // Primary fast hardware MP4 export CTA
             NeonActionButton(
-                text = "Render H.264 Video (.MP4)",
+                text = if (exportState is ExportState.Working) "Exporting..." else "Export to Gallery (${resolution.label})",
                 icon = Icons.Rounded.Movie,
                 onClick = { onExportMp4(resolution, fps, watermark) },
                 enabled = exportState !is ExportState.Working,

@@ -54,6 +54,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.BrandLogoSettings
+import com.example.model.ClipFitMode
 import com.example.model.ColorFilterPreset
 import com.example.model.EffectPreset
 import com.example.model.MaskShape
@@ -93,6 +94,9 @@ fun InspectorDock(
     onDelete: () -> Unit,
     onAddText: (String, Boolean) -> Unit,
     onUpdateClip: (Boolean, (TimelineClip) -> TimelineClip) -> Unit,
+    onSetClipSpeed: (Float) -> Unit,
+    onSetClipDuration: (Float) -> Unit,
+    onSetClipFitMode: (ClipFitMode) -> Unit,
     onAddKeyframe: () -> Unit,
     onClearKeyframes: () -> Unit,
     onUpdateBranding: ((BrandLogoSettings) -> BrandLogoSettings) -> Unit,
@@ -125,7 +129,10 @@ fun InspectorDock(
                     onSplit = onSplit,
                     onDuplicate = onDuplicate,
                     onDelete = onDelete,
-                    onUpdateClip = onUpdateClip
+                    onUpdateClip = onUpdateClip,
+                    onSetClipSpeed = onSetClipSpeed,
+                    onSetClipDuration = onSetClipDuration,
+                    onSetClipFitMode = onSetClipFitMode
                 )
                 EditorToolTab.TEXT -> TextInspector(
                     clip = selectedClip,
@@ -139,6 +146,7 @@ fun InspectorDock(
                 EditorToolTab.TRANSFORM -> TransformInspector(
                     clip = selectedClip,
                     onUpdateClip = onUpdateClip,
+                    onSetClipFitMode = onSetClipFitMode,
                     onAddKeyframe = onAddKeyframe,
                     onClearKeyframes = onClearKeyframes
                 )
@@ -243,7 +251,10 @@ private fun EditInspector(
     onSplit: () -> Unit,
     onDuplicate: () -> Unit,
     onDelete: () -> Unit,
-    onUpdateClip: (Boolean, (TimelineClip) -> TimelineClip) -> Unit
+    onUpdateClip: (Boolean, (TimelineClip) -> TimelineClip) -> Unit,
+    onSetClipSpeed: (Float) -> Unit,
+    onSetClipDuration: (Float) -> Unit,
+    onSetClipFitMode: (ClipFitMode) -> Unit
 ) {
     if (clip == null) {
         Text("Select a clip on the timeline to edit speed, volume, split, or duplicate.", color = StudioTextMuted, style = MaterialTheme.typography.bodyMedium)
@@ -255,12 +266,28 @@ private fun EditInspector(
             DockActionCard("Duplicate", Icons.Rounded.ContentCopy, StudioAccent, onDuplicate, Modifier.weight(1f))
             DockActionCard("Delete", Icons.Rounded.Delete, StudioError, onDelete, Modifier.weight(1f))
         }
+        if (clip.kind == TrackKind.VIDEO || clip.kind == TrackKind.OVERLAY) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Framing", style = MaterialTheme.typography.bodySmall, color = StudioTextMuted)
+                ClipFitMode.entries.forEach { mode ->
+                    StudioChip(
+                        label = mode.label,
+                        selected = clip.fitMode == mode,
+                        onClick = { onSetClipFitMode(mode) }
+                    )
+                }
+            }
+        }
         StudioSliderRow(
             label = "Speed",
             value = clip.speed,
             valueRange = 0.25f..3f,
             valueText = "${"%.2f".format(clip.speed)}x",
-            onValueChange = { sp -> onUpdateClip(false) { it.copy(speed = sp) } }
+            onValueChange = onSetClipSpeed
         )
         StudioSliderRow(
             label = "Volume",
@@ -272,9 +299,9 @@ private fun EditInspector(
         StudioSliderRow(
             label = "Duration",
             value = clip.duration,
-            valueRange = 0.5f..20f,
+            valueRange = 0.5f..60f,
             valueText = "${"%.1f".format(clip.duration)}s",
-            onValueChange = { d -> onUpdateClip(false) { it.copy(duration = d) } }
+            onValueChange = onSetClipDuration
         )
     }
 }
@@ -416,6 +443,7 @@ private fun FxInspector(
 private fun TransformInspector(
     clip: TimelineClip?,
     onUpdateClip: (Boolean, (TimelineClip) -> TimelineClip) -> Unit,
+    onSetClipFitMode: (ClipFitMode) -> Unit,
     onAddKeyframe: () -> Unit,
     onClearKeyframes: () -> Unit
 ) {
@@ -430,6 +458,22 @@ private fun TransformInspector(
                 onUpdateClip(true) { it.copy(transform = it.transform.copy(flipH = !it.transform.flipH)) }
             }, Modifier.weight(1f))
             DockActionCard("Clear KFs", Icons.Rounded.Delete, StudioError, onClearKeyframes, Modifier.weight(1f))
+        }
+        if (clip.kind == TrackKind.VIDEO || clip.kind == TrackKind.OVERLAY) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Clip Fit / Fill", style = MaterialTheme.typography.bodySmall, color = StudioTextMuted)
+                ClipFitMode.entries.forEach { mode ->
+                    StudioChip(
+                        label = mode.label,
+                        selected = clip.fitMode == mode,
+                        onClick = { onSetClipFitMode(mode) }
+                    )
+                }
+            }
         }
         Text("Mask Shape", style = MaterialTheme.typography.bodySmall, color = StudioTextMuted)
         Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {

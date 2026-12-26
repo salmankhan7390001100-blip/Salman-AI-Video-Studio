@@ -20,6 +20,7 @@ import com.example.model.AiEditStyle
 import com.example.model.AspectRatioPreset
 import com.example.model.BrandLogoSettings
 import com.example.model.CaptionCue
+import com.example.model.ClipFitMode
 import com.example.model.ColorFilterPreset
 import com.example.model.EffectPreset
 import com.example.model.ExportResolution
@@ -37,9 +38,12 @@ import com.example.model.TransitionType
 import com.example.model.VideoProject
 import com.example.model.defaultTracks
 import com.example.utils.buildWaveformPeaks
+import com.example.utils.compactMagneticTrack
 import com.example.utils.containsUrduOrArabic
 import com.example.utils.createStarterDemoProject
+import com.example.utils.detectAspectRatio
 import com.example.utils.generateSrtContent
+import com.example.utils.reorderMainVideoClip
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -84,8 +88,18 @@ sealed interface AiTaskState {
 
 sealed interface ExportState {
     data object Idle : ExportState
-    data class Working(val progress: Float, val status: String) : ExportState
-    data class Done(val file: File, val mimeType: String, val label: String) : ExportState
+    data class Working(
+        val progress: Float,
+        val status: String,
+        val etaText: String = ""
+    ) : ExportState
+    data class Done(
+        val file: File,
+        val mimeType: String,
+        val label: String,
+        val galleryUri: Uri? = null,
+        val savedToGallery: Boolean = false
+    ) : ExportState
     data class Error(val message: String) : ExportState
 }
 
@@ -179,8 +193,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         undoStack.clear()
         redoStack.clear()
         updateHistoryFlags()
-        _activeProject.value = project
-        _selectedClipId.value = project.clips.firstOrNull()?.id
+        val compacted = project.copy(clips = compactMagneticTrack(project.clips))
+        _activeProject.value = compacted
+        _selectedClipId.value = compacted.clips.firstOrNull { it.kind == TrackKind.VIDEO }?.id
+            ?: compacted.clips.firstOrNull()?.id
         _playheadSec.value = 0f
         _currentScreen.value = StudioScreen.EDITOR
     }
@@ -308,7 +324,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     // --- History ---
     private fun mutateProject(recordHistory: Boolean = true, transform: (VideoProject) -> VideoProject) {
         val current = _activeProject.value ?: return
-        val updated = transform(current).copy(updatedAt = System.currentTimeMillis())
+        val rawUpdated = transform(current)
+        val compactedClips = compactMagneticTrack(rawUpdated.clips)
+        val updated = rawUpdated.copy(
+            clips = compactedClips,
+            updatedAt = System.currentTimeMillis()
+        )
         if (recordHistory) {
             undoStack.addLast(current)
             if (undoStack.size > MAX_HISTORY) undoStack.removeFirst()
@@ -316,6 +337,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             updateHistoryFlags()
         }
         _activeProject.value = updated
+        val maxDur = updated.totalDurationSec
+        if (_playheadSec.value > maxDur) {
+            _playheadSec.value = maxDur
+        }
         viewModelScope.launch { repository.saveProject(updated) }
     }
 
@@ -359,8 +384,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun startPlayback() {
         val proj = _activeProject.value ?: return
-        val total = proj.totalDurationSec.coerceAtLeast(1f)
-        if (_playheadSec.value >= total - 0.05f) {
+        val total = proj.totalDurationSec
+        if (total <= 0.05f) return
+        if (_playheadSec.value >= total - 0.04f) {
             _playheadSec.value = 0f
         }
         _isPlaying.value = true
@@ -373,7 +399,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 val nowNs = System.nanoTime()
                 val dt = ((nowNs - lastNs) / 1_000_000_000f).coerceIn(0f, 0.1f)
                 lastNs = nowNs
-                val maxDur = _activeProject.value?.totalDurationSec ?: 10f
+                val maxDur = _activeProject.value?.totalDurationSec ?: 0f
                 val next = _playheadSec.value + dt
                 if (next >= maxDur) {
                     _playheadSec.value = maxDur
@@ -393,8 +419,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun seekTo(sec: Float) {
-        val total = (_activeProject.value?.totalDurationSec ?: 10f) + 5f
-        _playheadSec.value = sec.coerceIn(0f, total)
+        val total = _activeProject.value?.totalDurationSec ?: 0f
+        _playheadSec.value = if (sec.isFinite()) sec.coerceIn(0f, total.coerceAtLeast(0f)) else 0f
     }
 
     fun rewindToStart() {
@@ -453,12 +479,16 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             }
 
             val current = _activeProject.value
+            val firstVisual = importedAssets.firstOrNull { it.kind != MediaKind.AUDIO }
+            val autoAspect = firstVisual?.let { detectAspectRatio(it.width, it.height) }
+
             if (current == null) {
                 val tracks = defaultTracks()
-                val clips = buildSequentialClips(tracks, emptyList(), importedAssets)
+                val clips = compactMagneticTrack(buildSequentialClips(tracks, emptyList(), importedAssets))
                 val firstAsset = importedAssets.first()
                 val created = VideoProject(
                     name = firstAsset.name.substringBeforeLast('.').take(24).ifBlank { "New Studio Edit" },
+                    settings = ProjectSettings(aspectRatio = autoAspect ?: AspectRatioPreset.PORTRAIT_9_16),
                     mediaAssets = importedAssets,
                     tracks = tracks,
                     clips = clips
@@ -468,16 +498,22 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 _selectedClipId.value = clips.firstOrNull()?.id
                 _playheadSec.value = 0f
             } else {
+                val hasExistingVideo = current.clips.any { it.kind == TrackKind.VIDEO }
                 val newClips = buildSequentialClips(current.tracks, current.clips, importedAssets)
                 mutateProject { proj ->
+                    val nextSettings = if (!hasExistingVideo && autoAspect != null) {
+                        proj.settings.copy(aspectRatio = autoAspect)
+                    } else proj.settings
                     proj.copy(
+                        settings = nextSettings,
                         mediaAssets = proj.mediaAssets + importedAssets,
                         clips = proj.clips + newClips
                     )
                 }
-                newClips.firstOrNull()?.let { firstNew ->
-                    _selectedClipId.value = firstNew.id
-                    seekTo(firstNew.startTime)
+                val placedFirst = _activeProject.value?.clips?.firstOrNull { c -> c.id == newClips.firstOrNull()?.id }
+                if (placedFirst != null) {
+                    _selectedClipId.value = placedFirst.id
+                    seekTo(placedFirst.startTime)
                 }
             }
 
@@ -516,7 +552,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 TrackKind.AUDIO -> 0xFFF59E0B
                 TrackKind.TEXT -> 0xFFA855F7
             }
-            val clipDuration = asset.durationSec.coerceIn(1f, 30f)
+            val clipDuration = asset.durationSec.coerceIn(0.5f, 600f)
             val clip = TimelineClip(
                 id = UUID.randomUUID().toString(),
                 trackId = track.id,
@@ -629,9 +665,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             runCatching {
                 retriever.setDataSource(destFile.absolutePath)
                 val durMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 8000L
-                durationSec = (durMs / 1000f).coerceIn(1f, 3600f)
-                width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: width
-                height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: height
+                durationSec = if (durMs > 0L) (durMs / 1000f).coerceIn(0.5f, 3600f) else 8f
+                val rawW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: width
+                val rawH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: height
+                val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                if (rotation % 180 != 0) {
+                    width = rawH
+                    height = rawW
+                } else {
+                    width = rawW
+                    height = rawH
+                }
             }
             runCatching { retriever.release() }
         } else if (kind == MediaKind.IMAGE) {
@@ -681,8 +725,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             assetId = asset.id,
             accentHex = accent,
             startTime = endOnTrack,
-            duration = asset.durationSec.coerceIn(1f, 30f),
-            sourceDuration = asset.durationSec.coerceIn(1f, 30f)
+            duration = asset.durationSec.coerceIn(0.5f, 600f),
+            sourceDuration = asset.durationSec.coerceIn(0.5f, 600f)
         )
         mutateProject { it.copy(clips = it.clips + clip) }
         _selectedClipId.value = clip.id
@@ -790,14 +834,48 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         postStatus("Duplicated clip")
     }
 
+    fun setSelectedClipSpeed(newSpeed: Float) {
+        val safeSpeed = newSpeed.coerceIn(0.25f, 3f)
+        updateSelectedClip(recordHistory = false) { c ->
+            val srcDur = c.sourceDuration.coerceAtLeast(0.5f)
+            val nextDur = (srcDur / safeSpeed).coerceIn(0.35f, 600f)
+            c.copy(speed = safeSpeed, duration = nextDur)
+        }
+    }
+
+    fun setSelectedClipDuration(newDuration: Float) {
+        val safeDur = newDuration.coerceIn(0.5f, 600f)
+        updateSelectedClip(recordHistory = false) { c ->
+            val nextSrc = (safeDur * c.speed).coerceAtLeast(0.5f)
+            c.copy(duration = safeDur, sourceDuration = nextSrc)
+        }
+    }
+
+    fun setSelectedClipFitMode(mode: ClipFitMode) {
+        updateSelectedClip(recordHistory = true) { c -> c.copy(fitMode = mode) }
+        postStatus("Clip framing: ${mode.label}")
+    }
+
+    fun reorderVideoClip(clipId: String, targetIndex: Int) {
+        mutateProject(recordHistory = true) { p ->
+            p.copy(clips = reorderMainVideoClip(p.clips, clipId, targetIndex))
+        }
+        postStatus("Reordered clip")
+    }
+
     fun deleteSelectedClip() {
         val id = _selectedClipId.value ?: return
         mutateProject { p -> p.copy(clips = p.clips.filterNot { it.id == id }) }
-        _selectedClipId.value = _activeProject.value?.clips?.firstOrNull()?.id
-        postStatus("Removed clip")
+        _selectedClipId.value = _activeProject.value?.clips?.firstOrNull { it.kind == TrackKind.VIDEO }?.id
+            ?: _activeProject.value?.clips?.firstOrNull()?.id
+        postStatus("Clip deleted — gap closed")
     }
 
     fun moveClipBy(clipId: String, deltaSec: Float, recordHistory: Boolean = false) {
+        val targetClip = _activeProject.value?.clips?.firstOrNull { it.id == clipId } ?: return
+        // Magnetic rule: main VIDEO clips NEVER slide freely into random timestamps or gaps.
+        if (targetClip.kind == TrackKind.VIDEO) return
+
         val snap = _activeProject.value?.settings?.snapEnabled ?: true
         mutateProject(recordHistory = recordHistory) { p ->
             p.copy(clips = p.clips.map { c ->
@@ -1105,32 +1183,67 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun closeExportSheet() {
+        VideoExporter.cancelActiveExport()
         exportJob?.cancel()
         _showExportSheet.value = false
     }
 
     fun exportMp4(resolution: ExportResolution, fps: Int, includeWatermark: Boolean) {
         val proj = _activeProject.value ?: return
+        val compactedProj = proj.copy(clips = compactMagneticTrack(proj.clips))
+        if (compactedProj.clips.none { it.kind == TrackKind.VIDEO || it.kind == TrackKind.OVERLAY }) {
+            _exportState.value = ExportState.Error("Add at least one video or image clip before exporting.")
+            return
+        }
+        VideoExporter.cancelActiveExport()
         exportJob?.cancel()
         exportJob = viewModelScope.launch {
-            _exportState.value = ExportState.Working(0f, "Initializing H.264 encoder...")
+            _exportState.value = ExportState.Working(0f, "Starting hardware encoder...", "")
             try {
-                val file = VideoExporter.exportMp4Video(
+                val file = VideoExporter.exportWithMedia3Transformer(
                     context = getApplication(),
-                    project = proj,
+                    project = compactedProj,
                     resolution = resolution,
                     fps = fps,
-                    includeWatermark = includeWatermark
-                ) { prog ->
-                    _exportState.value = ExportState.Working(prog, "Encoding MP4 • ${(prog * 100).toInt()}%")
+                    includeWatermark = includeWatermark,
+                    onProgress = { prog, etaText, status ->
+                        _exportState.value = ExportState.Working(
+                            progress = prog,
+                            status = status,
+                            etaText = etaText
+                        )
+                    }
+                )
+                _exportState.value = ExportState.Working(0.99f, "Saving to Gallery...", "")
+                val savedUri = withContext(Dispatchers.IO) {
+                    VideoExporter.saveToGalleryWithUri(
+                        context = getApplication(),
+                        file = file,
+                        mimeType = "video/mp4",
+                        displayName = file.name
+                    )
                 }
-                _exportState.value = ExportState.Done(file, "video/mp4", "MP4 video ready (${file.length() / 1024} KB)")
+                _exportState.value = ExportState.Done(
+                    file = file,
+                    mimeType = "video/mp4",
+                    label = if (savedUri != null) {
+                        "Saved to Gallery • Movies/SalmanAI"
+                    } else {
+                        "Exported MP4 (${file.length() / 1024} KB) — use Share to save"
+                    },
+                    galleryUri = savedUri,
+                    savedToGallery = savedUri != null
+                )
             } catch (e: CancellationException) {
+                VideoExporter.cancelActiveExport()
                 _exportState.value = ExportState.Idle
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "MP4 export failed", e)
-                _exportState.value = ExportState.Error("MP4 render failed: ${e.localizedMessage ?: "Unsupported encoder"}")
+                val detail = e.message?.takeIf { it.isNotBlank() }
+                    ?: e.localizedMessage?.takeIf { it.isNotBlank() }
+                    ?: e.javaClass.simpleName
+                _exportState.value = ExportState.Error("Export failed: $detail")
             }
         }
     }
@@ -1138,10 +1251,19 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun exportPngFrame(includeWatermark: Boolean) {
         val proj = _activeProject.value ?: return
         viewModelScope.launch {
-            _exportState.value = ExportState.Working(0.5f, "Rendering preview frame...")
+            _exportState.value = ExportState.Working(0.5f, "Rendering preview frame...", "")
             try {
                 val file = VideoExporter.renderPreviewPng(getApplication(), proj, _playheadSec.value, includeWatermark)
-                _exportState.value = ExportState.Done(file, "image/png", "PNG frame ready (${file.length() / 1024} KB)")
+                val savedUri = withContext(Dispatchers.IO) {
+                    VideoExporter.saveToGalleryWithUri(getApplication(), file, "image/png", file.name)
+                }
+                _exportState.value = ExportState.Done(
+                    file = file,
+                    mimeType = "image/png",
+                    label = if (savedUri != null) "Saved to Gallery • Pictures/SalmanAI" else "PNG frame ready (${file.length() / 1024} KB)",
+                    galleryUri = savedUri,
+                    savedToGallery = savedUri != null
+                )
             } catch (e: Exception) {
                 Log.e(TAG, "PNG export failed", e)
                 _exportState.value = ExportState.Error(e.localizedMessage ?: "PNG export failed")

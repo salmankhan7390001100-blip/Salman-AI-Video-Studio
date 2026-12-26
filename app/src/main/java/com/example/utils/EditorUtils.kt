@@ -2,6 +2,7 @@ package com.example.utils
 
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
+import com.example.model.AspectRatioPreset
 import com.example.model.BrandLogoSettings
 import com.example.model.ClipAdjustments
 import com.example.model.ColorFilterPreset
@@ -106,6 +107,70 @@ fun buildWaveformPeaks(seed: Int, count: Int = 44): List<Float> =
         val envelope = abs(sin((i * 0.14f + 0.8f).toDouble())).toFloat()
         (0.18f + 0.82f * v * (0.45f + 0.55f * envelope)).coerceIn(0.15f, 1f)
     }
+
+/**
+ * Magnetic timeline core: guarantees the main VIDEO track NEVER has gaps or overlaps.
+ * First video clip always starts at 0.0f; every subsequent video clip snaps flush to
+ * the previous clip's endTime. Non-video tracks remain untouched.
+ */
+fun compactMagneticTrack(clips: List<TimelineClip>): List<TimelineClip> {
+    if (clips.isEmpty()) return emptyList()
+    val videoClips = clips.filter { it.kind == TrackKind.VIDEO }
+    if (videoClips.isEmpty()) return clips
+
+    // Stable sort by startTime while preserving original order for ties
+    val sortedVideo = videoClips
+        .mapIndexed { idx, clip -> idx to clip }
+        .sortedWith(compareBy<Pair<Int, TimelineClip>> { it.second.startTime }.thenBy { it.first })
+        .map { it.second }
+
+    var cursor = 0f
+    val compactedVideo = sortedVideo.map { clip ->
+        val safeDur = if (clip.duration.isFinite() && clip.duration >= 0.25f) clip.duration else 0.5f
+        val placed = clip.copy(startTime = cursor, duration = safeDur)
+        cursor += safeDur
+        placed
+    }
+    val others = clips.filter { it.kind != TrackKind.VIDEO }
+    return compactedVideo + others
+}
+
+/**
+ * Moves a main-video clip to [targetIndex] in the ordered main video sequence and
+ * compacts all main video clips from 0:00 with zero gaps.
+ */
+fun reorderMainVideoClip(clips: List<TimelineClip>, clipId: String, targetIndex: Int): List<TimelineClip> {
+    val videoClips = clips
+        .filter { it.kind == TrackKind.VIDEO }
+        .sortedBy { it.startTime }
+        .toMutableList()
+    val fromIndex = videoClips.indexOfFirst { it.id == clipId }
+    if (fromIndex < 0) return compactMagneticTrack(clips)
+
+    val safeTarget = targetIndex.coerceIn(0, videoClips.lastIndex)
+    if (fromIndex == safeTarget) return compactMagneticTrack(clips)
+
+    val moved = videoClips.removeAt(fromIndex)
+    videoClips.add(safeTarget, moved)
+
+    var cursor = 0f
+    val compactedVideo = videoClips.map { clip ->
+        val safeDur = if (clip.duration.isFinite() && clip.duration >= 0.25f) clip.duration else 0.5f
+        val placed = clip.copy(startTime = cursor, duration = safeDur)
+        cursor += safeDur
+        placed
+    }
+    val others = clips.filter { it.kind != TrackKind.VIDEO }
+    return compactedVideo + others
+}
+
+/** Picks the best project canvas aspect ratio from a video/photo's display dimensions. */
+fun detectAspectRatio(width: Int, height: Int): AspectRatioPreset {
+    if (width <= 0 || height <= 0) return AspectRatioPreset.PORTRAIT_9_16
+    if (height > width) return AspectRatioPreset.PORTRAIT_9_16
+    val ratioDiff = abs(width - height).toFloat() / maxOf(width, height).toFloat()
+    return if (ratioDiff < 0.12f) AspectRatioPreset.SQUARE_1_1 else AspectRatioPreset.LANDSCAPE_16_9
+}
 
 fun buildComposeColorFilter(filter: ColorFilterPreset, adj: ClipAdjustments): ColorFilter {
     val matrix = ColorMatrix()

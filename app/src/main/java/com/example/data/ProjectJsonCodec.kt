@@ -4,6 +4,7 @@ import com.example.model.AspectRatioPreset
 import com.example.model.BrandLogoSettings
 import com.example.model.ChromaKeyConfig
 import com.example.model.ClipAdjustments
+import com.example.model.ClipFitMode
 import com.example.model.ClipTransform
 import com.example.model.ColorFilterPreset
 import com.example.model.EasingType
@@ -126,6 +127,7 @@ object ProjectJsonCodec {
         put("colorFilter", c.colorFilter.name)
         put("transitionIn", c.transitionIn.name)
         put("transitionDuration", c.transitionDuration.toDouble())
+        put("fitMode", c.fitMode.name)
 
         put("transform", JSONObject().apply {
             put("x", c.transform.x.toDouble())
@@ -313,6 +315,7 @@ object ProjectJsonCodec {
             colorFilter = enumOrDefault(o.optString("colorFilter"), ColorFilterPreset.NONE),
             transitionIn = enumOrDefault(o.optString("transitionIn"), TransitionType.NONE),
             transitionDuration = o.optDouble("transitionDuration", 0.6).toFloat(),
+            fitMode = enumOrDefault(o.optString("fitMode"), ClipFitMode.FILL),
             transform = if (tr != null) ClipTransform(
                 x = tr.optDouble("x", 0.0).toFloat(),
                 y = tr.optDouble("y", 0.0).toFloat(),

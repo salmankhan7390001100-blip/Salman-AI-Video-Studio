@@ -1,18 +1,23 @@
 package com.example
 
+import com.example.model.AspectRatioPreset
 import com.example.model.EasingType
 import com.example.model.Keyframe
 import com.example.model.TextStyleConfig
 import com.example.model.TimelineClip
 import com.example.model.TrackKind
+import com.example.model.VideoProject
 import com.example.utils.applyEasing
 import com.example.utils.buildWaveformPeaks
+import com.example.utils.compactMagneticTrack
 import com.example.utils.containsUrduOrArabic
 import com.example.utils.createStarterDemoProject
+import com.example.utils.detectAspectRatio
 import com.example.utils.evaluateKeyframes
 import com.example.utils.formatDurationShort
 import com.example.utils.formatTimecode
 import com.example.utils.generateSrtContent
+import com.example.utils.reorderMainVideoClip
 import com.example.utils.toSrtTimestamp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -91,5 +96,41 @@ class EditorCoreUnitTest {
         assertEquals(2, demo.mediaAssets.size)
         assertTrue(demo.clips.any { it.text?.rtl == true })
         assertTrue(demo.totalDurationSec >= 9f)
+    }
+
+    @Test
+    fun magnetic_timeline_closes_gaps_reorders_cleanly_and_sums_duration() {
+        val gappedClips = listOf(
+            TimelineClip(id = "v1", trackId = "track_video", kind = TrackKind.VIDEO, name = "A", startTime = 3f, duration = 4f),
+            TimelineClip(id = "v2", trackId = "track_video", kind = TrackKind.VIDEO, name = "B", startTime = 12f, duration = 6f),
+            TimelineClip(id = "v3", trackId = "track_video", kind = TrackKind.VIDEO, name = "C", startTime = 180f, duration = 5f)
+        )
+        val compacted = compactMagneticTrack(gappedClips)
+        assertEquals(0f, compacted[0].startTime, 0.001f)
+        assertEquals(4f, compacted[1].startTime, 0.001f)
+        assertEquals(10f, compacted[2].startTime, 0.001f)
+
+        val proj = VideoProject(name = "Magnetic Test", clips = compacted)
+        assertEquals(15f, proj.totalDurationSec, 0.001f)
+
+        // Ripple delete middle clip v2 -> v3 closes gap flush against v1
+        val afterDelete = compactMagneticTrack(compacted.filterNot { it.id == "v2" })
+        assertEquals(0f, afterDelete[0].startTime, 0.001f)
+        assertEquals(4f, afterDelete[1].startTime, 0.001f)
+        assertEquals(9f, VideoProject(name = "After Del", clips = afterDelete).totalDurationSec, 0.001f)
+
+        // Drag reorder moves C to slot 0 with zero gaps
+        val reordered = reorderMainVideoClip(compacted, "v3", 0)
+        assertEquals(listOf("v3", "v1", "v2"), reordered.map { it.id })
+        assertEquals(0f, reordered[0].startTime, 0.001f)
+        assertEquals(5f, reordered[1].startTime, 0.001f)
+        assertEquals(9f, reordered[2].startTime, 0.001f)
+    }
+
+    @Test
+    fun detectAspectRatio_handles_vertical_landscape_and_square() {
+        assertEquals(AspectRatioPreset.PORTRAIT_9_16, detectAspectRatio(1080, 1920))
+        assertEquals(AspectRatioPreset.LANDSCAPE_16_9, detectAspectRatio(1920, 1080))
+        assertEquals(AspectRatioPreset.SQUARE_1_1, detectAspectRatio(1080, 1080))
     }
 }

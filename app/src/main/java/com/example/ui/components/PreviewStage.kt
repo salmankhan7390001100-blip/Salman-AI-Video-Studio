@@ -1,7 +1,13 @@
 package com.example.ui.components
 
+import android.content.Context
+import android.graphics.Matrix
+import android.graphics.SurfaceTexture
+import android.media.MediaPlayer
 import android.net.Uri
-import android.widget.VideoView
+import android.os.Build
+import android.view.Surface
+import android.view.TextureView
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -27,13 +33,17 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -56,6 +66,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.model.ClipFitMode
 import com.example.model.EffectPreset
 import com.example.model.MaskShape
 import com.example.model.MediaAsset
@@ -100,8 +111,15 @@ fun PreviewStage(
         project.tracks.filter { (it.kind == TrackKind.VIDEO || it.kind == TrackKind.OVERLAY) && !it.hidden }
             .map { it.id }.toSet()
     }
+    val lastVideoEnd = remember(project.clips) {
+        project.clips.filter { it.kind == TrackKind.VIDEO }.maxOfOrNull { it.endTime } ?: -1f
+    }
     val activeVisualClips = project.clips
-        .filter { it.trackId in visualTrackIds && playheadSec >= it.startTime && playheadSec < it.endTime }
+        .filter {
+            it.trackId in visualTrackIds &&
+                playheadSec >= it.startTime &&
+                (playheadSec < it.endTime || (it.kind == TrackKind.VIDEO && lastVideoEnd > 0f && abs(it.endTime - lastVideoEnd) < 0.005f && playheadSec <= lastVideoEnd + 0.02f))
+        }
         .sortedBy { clip -> project.tracks.firstOrNull { it.id == clip.trackId }?.order ?: 0 }
 
     val activeTextClips = project.clips
@@ -121,49 +139,73 @@ fun PreviewStage(
     val activeAudioAsset = remember(activeAudioClip?.assetId, project.mediaAssets) {
         project.mediaAssets.firstOrNull { it.id == activeAudioClip?.assetId && it.uriString.isNotBlank() }
     }
-    val audioContext = LocalContext.current
+    val audioContext = LocalContext.current.applicationContext
     val mediaPlayerRef = androidx.compose.runtime.remember {
-        androidx.compose.runtime.mutableStateOf<Pair<String, android.media.MediaPlayer>?>(null)
+        androidx.compose.runtime.mutableStateOf<Triple<String, MediaPlayer, Boolean>?>(null)
     }
     androidx.compose.runtime.DisposableEffect(activeAudioAsset?.uriString) {
         val uriStr = activeAudioAsset?.uriString
+        var disposed = false
+        var localPlayer: MediaPlayer? = null
         if (!uriStr.isNullOrBlank()) {
             val player = runCatching {
-                android.media.MediaPlayer().apply {
+                MediaPlayer().apply {
                     val uri = Uri.parse(uriStr)
                     if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
                         setDataSource(uri.path)
                     } else {
                         setDataSource(audioContext, uri)
                     }
-                    prepare()
+                    setOnErrorListener { _, _, _ ->
+                        mediaPlayerRef.value = mediaPlayerRef.value?.takeUnless { it.first == uriStr }
+                        true
+                    }
+                    setOnPreparedListener { mp ->
+                        if (disposed) {
+                            runCatching { mp.release() }
+                            return@setOnPreparedListener
+                        }
+                        mediaPlayerRef.value = Triple(uriStr, mp, true)
+                    }
+                    prepareAsync()
                 }
             }.getOrNull()
             if (player != null) {
-                mediaPlayerRef.value = uriStr to player
+                localPlayer = player
+                mediaPlayerRef.value = Triple(uriStr, player, false)
             }
         }
         onDispose {
-            mediaPlayerRef.value?.second?.let { mp ->
+            disposed = true
+            val mp = localPlayer ?: mediaPlayerRef.value?.second
+            if (mp != null) {
                 runCatching { if (mp.isPlaying) mp.stop() }
+                runCatching { mp.reset() }
                 runCatching { mp.release() }
             }
             mediaPlayerRef.value = null
         }
     }
     androidx.compose.runtime.LaunchedEffect(isPlaying, activeAudioClip?.id, (playheadSec * 2f).roundToInt(), activeAudioClip?.volume) {
-        val mp = mediaPlayerRef.value?.second ?: return@LaunchedEffect
+        val entry = mediaPlayerRef.value ?: return@LaunchedEffect
+        if (!entry.third) return@LaunchedEffect
+        val mp = entry.second
         val clip = activeAudioClip ?: return@LaunchedEffect
         val targetMs = ((clip.sourceStart + (playheadSec - clip.startTime) * clip.speed) * 1000f).roundToInt().coerceAtLeast(0)
         val vol = clip.volume.coerceIn(0f, 1f)
         runCatching { mp.setVolume(vol, vol) }
         if (isPlaying) {
-            if (abs(mp.currentPosition - targetMs) > 650) {
+            val currentPos = runCatching { mp.currentPosition }.getOrDefault(0)
+            if (abs(currentPos - targetMs) > 650) {
                 runCatching { mp.seekTo(targetMs) }
             }
-            if (!mp.isPlaying) runCatching { mp.start() }
+            if (!runCatching { mp.isPlaying }.getOrDefault(false)) {
+                runCatching { mp.start() }
+            }
         } else {
-            if (mp.isPlaying) runCatching { mp.pause() }
+            if (runCatching { mp.isPlaying }.getOrDefault(false)) {
+                runCatching { mp.pause() }
+            }
         }
     }
 
@@ -222,7 +264,8 @@ fun PreviewStage(
             } else {
                 activeVisualClips.forEach { clip ->
                     val asset = project.mediaAssets.firstOrNull { it.id == clip.assetId }
-                    key(clip.id, asset?.id, asset?.uriString) {
+                    // Key by trackId so the TextureView & Surface stay alive across consecutive clips
+                    key(clip.trackId) {
                         LiveVisualClipLayer(
                             clip = clip,
                             asset = asset,
@@ -423,6 +466,7 @@ private fun LiveVisualClipLayer(
                 }
                 .then(if (blurDp > 0.4f) Modifier.blur(blurDp.dp) else Modifier)
         ) {
+            val contentScale = if (clip.fitMode == ClipFitMode.FILL) ContentScale.Crop else ContentScale.Fit
             when {
                 asset != null && !asset.drawableResName.isNullOrBlank() -> {
                     val resId = remember(asset.drawableResName) {
@@ -435,7 +479,7 @@ private fun LiveVisualClipLayer(
                             contentDescription = asset.name,
                             placeholder = previewPainter,
                             error = previewPainter,
-                            contentScale = ContentScale.Crop,
+                            contentScale = contentScale,
                             colorFilter = colorFilter,
                             modifier = Modifier.fillMaxSize()
                         )
@@ -444,63 +488,64 @@ private fun LiveVisualClipLayer(
                 asset != null && asset.kind == MediaKind.VIDEO && asset.uriString.isNotBlank() -> {
                     val videoUri = remember(asset.uriString) { Uri.parse(asset.uriString) }
                     val targetMs = ((clip.sourceStart + localT * clip.speed) * 1000f).roundToInt().coerceAtLeast(0)
-                    AndroidView(
-                        factory = { ctx ->
-                            VideoView(ctx).apply {
-                                val playerState = VideoPlayerState()
-                                tag = playerState
-                                playerState.pendingSeekMs = targetMs
-                                playerState.pendingPlay = isPlaying
-                                playerState.pendingMuted = clip.muted
-                                playerState.pendingVolume = clip.volume.coerceIn(0f, 1f)
-                                loadVideoSource(this, videoUri, asset.uriString, playerState)
-                            }
-                        },
-                        update = { vv ->
-                            val playerState = (vv.tag as? VideoPlayerState) ?: VideoPlayerState().also { vv.tag = it }
-                            val vol = if (clip.muted) 0f else clip.volume.coerceIn(0f, 1f)
-                            playerState.pendingSeekMs = targetMs
-                            playerState.pendingPlay = isPlaying
-                            playerState.pendingMuted = clip.muted
-                            playerState.pendingVolume = vol
+                    val vol = if (clip.muted) 0f else clip.volume.coerceIn(0f, 1f)
 
-                            if (playerState.loadedUri != asset.uriString) {
-                                loadVideoSource(vv, videoUri, asset.uriString, playerState)
-                                return@AndroidView
-                            }
-
-                            if (!playerState.prepared) return@AndroidView
-
-                            runCatching { playerState.mediaPlayer?.setVolume(vol, vol) }
-
-                            val maxDurMs = runCatching { playerState.mediaPlayer?.duration ?: 0 }.getOrDefault(0)
-                            val clampedTarget = if (maxDurMs > 0) targetMs.coerceIn(0, (maxDurMs - 50).coerceAtLeast(0)) else targetMs
-                            val seekThresholdMs = if (isPlaying) 450 else 120
-                            val currentPos = runCatching { vv.currentPosition }.getOrDefault(0)
-                            if (abs(currentPos - clampedTarget) > seekThresholdMs) {
-                                runCatching { vv.seekTo(clampedTarget) }
-                            }
-                            if (isPlaying && !vv.isPlaying) {
-                                runCatching { vv.start() }
-                            } else if (!isPlaying && vv.isPlaying) {
-                                runCatching { vv.pause() }
-                            }
-                        },
-                        onRelease = { vv ->
-                            val playerState = vv.tag as? VideoPlayerState
-                            playerState?.prepared = false
-                            playerState?.loadedUri = ""
-                            playerState?.mediaPlayer = null
-                            runCatching { vv.stopPlayback() }
-                        },
-                        modifier = Modifier.fillMaxSize()
-                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clipToBounds(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AndroidView(
+                            factory = { ctx ->
+                                TextureView(ctx).apply {
+                                    isOpaque = false
+                                    val controller = TextureVideoPlayerController(this, ctx.applicationContext)
+                                    tag = controller
+                                    surfaceTextureListener = controller
+                                    controller.updateSourceAndPlayback(
+                                        uri = videoUri,
+                                        uriString = asset.uriString,
+                                        fallbackWidth = asset.width,
+                                        fallbackHeight = asset.height,
+                                        targetMs = targetMs,
+                                        shouldPlay = isPlaying,
+                                        volume = vol,
+                                        fitMode = clip.fitMode
+                                    )
+                                }
+                            },
+                            update = { tv ->
+                                val controller = (tv.tag as? TextureVideoPlayerController)
+                                    ?: TextureVideoPlayerController(tv, tv.context.applicationContext).also {
+                                        tv.tag = it
+                                        tv.surfaceTextureListener = it
+                                    }
+                                controller.updateSourceAndPlayback(
+                                    uri = videoUri,
+                                    uriString = asset.uriString,
+                                    fallbackWidth = asset.width,
+                                    fallbackHeight = asset.height,
+                                    targetMs = targetMs,
+                                    shouldPlay = isPlaying,
+                                    volume = vol,
+                                    fitMode = clip.fitMode
+                                )
+                            },
+                            onRelease = { tv ->
+                                tv.surfaceTextureListener = null
+                                (tv.tag as? TextureVideoPlayerController)?.releaseAll()
+                                tv.tag = null
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
                 }
                 asset != null && asset.uriString.isNotBlank() -> {
                     AsyncImage(
                         model = Uri.parse(asset.uriString),
                         contentDescription = asset.name,
-                        contentScale = ContentScale.Crop,
+                        contentScale = contentScale,
                         colorFilter = colorFilter,
                         modifier = Modifier.fillMaxSize()
                     )
@@ -575,50 +620,276 @@ private fun LiveVisualClipLayer(
     }
 }
 
-private class VideoPlayerState(
-    var loadedUri: String = "",
-    var prepared: Boolean = false,
-    var pendingSeekMs: Int = 0,
-    var pendingPlay: Boolean = false,
-    var pendingMuted: Boolean = false,
-    var pendingVolume: Float = 1f,
-    var mediaPlayer: android.media.MediaPlayer? = null
-)
+/**
+ * Manages a TextureView + explicit Surface + MediaPlayer lifecycle so that:
+ * 1) Consecutive clips on the same video track reuse the same SurfaceTexture without flicker.
+ * 2) MediaPlayer is always detached (setSurface(null)) and released BEFORE its Surface is freed,
+ *    preventing "freeAllBuffers: buffers were freed while being dequeued" and
+ *    "getSlotFromBufferLocked: unknown buffer: 0x0" errors.
+ * 3) Fit/Fill scaling is applied via TextureView's Matrix transform with zero distortion.
+ */
+private class TextureVideoPlayerController(
+    private val textureView: TextureView,
+    private val appContext: Context
+) : TextureView.SurfaceTextureListener {
 
-private fun loadVideoSource(
-    videoView: VideoView,
-    videoUri: Uri,
-    uriString: String,
-    state: VideoPlayerState
-) {
-    state.loadedUri = uriString
-    state.prepared = false
-    state.mediaPlayer = null
-    runCatching { videoView.stopPlayback() }
+    private var surface: Surface? = null
+    private var viewWidth: Int = 0
+    private var viewHeight: Int = 0
 
-    videoView.setOnErrorListener { _, _, _ ->
-        state.prepared = false
-        true
-    }
-    videoView.setOnPreparedListener { mp ->
-        if (state.loadedUri != uriString) return@setOnPreparedListener
-        state.mediaPlayer = mp
-        state.prepared = true
-        val vol = if (state.pendingMuted) 0f else state.pendingVolume.coerceIn(0f, 1f)
-        runCatching { mp.setVolume(vol, vol) }
-        val maxDur = runCatching { mp.duration }.getOrDefault(0)
-        val target = if (maxDur > 0) state.pendingSeekMs.coerceIn(0, (maxDur - 50).coerceAtLeast(0)) else state.pendingSeekMs
-        runCatching { videoView.seekTo(target) }
-        if (state.pendingPlay) {
-            runCatching { videoView.start() }
+    private var mediaPlayer: MediaPlayer? = null
+    private var generation: Int = 0
+    private var loadedUri: String = ""
+    private var pendingUri: Uri? = null
+    private var prepared: Boolean = false
+    private var isStarted: Boolean = false
+
+    private var naturalWidth: Int = 1
+    private var naturalHeight: Int = 1
+    private var fitMode: ClipFitMode = ClipFitMode.FILL
+
+    private var pendingSeekMs: Int = 0
+    private var pendingPlay: Boolean = false
+    private var pendingVolume: Float = 1f
+    private var lastSeekTargetMs: Int = -1
+    private var lastAppliedMatrixKey: String = ""
+
+    override fun onSurfaceTextureAvailable(surfaceTexture: SurfaceTexture, width: Int, height: Int) {
+        viewWidth = width
+        viewHeight = height
+        replaceSurface(Surface(surfaceTexture))
+        applyTransform(force = true)
+
+        val uri = pendingUri
+        if (uri != null && loadedUri.isNotBlank() && mediaPlayer == null) {
+            createAndPreparePlayer(uri, loadedUri)
+        } else if (mediaPlayer != null) {
+            val s = surface
+            if (s != null && s.isValid) {
+                runCatching { mediaPlayer?.setSurface(s) }
+            }
         }
     }
 
-    runCatching {
-        if (videoUri.scheme == "file" && !videoUri.path.isNullOrBlank()) {
-            videoView.setVideoPath(videoUri.path)
+    override fun onSurfaceTextureSizeChanged(surfaceTexture: SurfaceTexture, width: Int, height: Int) {
+        viewWidth = width
+        viewHeight = height
+        applyTransform(force = true)
+    }
+
+    override fun onSurfaceTextureDestroyed(surfaceTexture: SurfaceTexture): Boolean {
+        // Detach and release MediaPlayer BEFORE returning true so SurfaceTexture buffers
+        // are never freed while still dequeued by MediaCodec.
+        releaseAll()
+        return true
+    }
+
+    override fun onSurfaceTextureUpdated(surfaceTexture: SurfaceTexture) = Unit
+
+    fun updateSourceAndPlayback(
+        uri: Uri,
+        uriString: String,
+        fallbackWidth: Int,
+        fallbackHeight: Int,
+        targetMs: Int,
+        shouldPlay: Boolean,
+        volume: Float,
+        fitMode: ClipFitMode
+    ) {
+        val fitChanged = this.fitMode != fitMode
+        this.fitMode = fitMode
+        this.pendingSeekMs = targetMs
+        this.pendingPlay = shouldPlay
+        this.pendingVolume = volume.coerceIn(0f, 1f)
+
+        if (loadedUri != uriString) {
+            loadedUri = uriString
+            pendingUri = uri
+            naturalWidth = fallbackWidth.coerceAtLeast(1)
+            naturalHeight = fallbackHeight.coerceAtLeast(1)
+            lastSeekTargetMs = -1
+            lastAppliedMatrixKey = ""
+            releasePlayerOnly()
+
+            if (surface?.isValid == true) {
+                createAndPreparePlayer(uri, uriString)
+            }
+            applyTransform(force = true)
+            return
+        }
+
+        if (fitChanged) {
+            applyTransform(force = true)
+        }
+
+        val mp = mediaPlayer ?: return
+        if (!prepared) return
+
+        runCatching { mp.setVolume(pendingVolume, pendingVolume) }
+
+        val maxDurMs = runCatching { mp.duration }.getOrDefault(0)
+        val clampedTarget = if (maxDurMs > 0) targetMs.coerceIn(0, (maxDurMs - 40).coerceAtLeast(0)) else targetMs
+        val currentPos = runCatching { mp.currentPosition }.getOrDefault(0)
+        val seekThresholdMs = if (shouldPlay) 450 else 45
+
+        val needsSeek = abs(currentPos - clampedTarget) > seekThresholdMs &&
+            (shouldPlay || abs(clampedTarget - lastSeekTargetMs) > 30)
+        if (needsSeek) {
+            lastSeekTargetMs = clampedTarget
+            seekMediaPlayerCompat(mp, clampedTarget, exactFrame = !shouldPlay)
+        }
+
+        val currentlyPlaying = runCatching { mp.isPlaying }.getOrDefault(false)
+        if (shouldPlay && !currentlyPlaying) {
+            runCatching {
+                mp.start()
+                isStarted = true
+            }
+        } else if (!shouldPlay && currentlyPlaying) {
+            runCatching { mp.pause() }
+        }
+    }
+
+    private fun createAndPreparePlayer(uri: Uri, uriString: String) {
+        val currentSurface = surface ?: return
+        if (!currentSurface.isValid) return
+
+        val myGen = ++generation
+        prepared = false
+        isStarted = false
+
+        val mp = MediaPlayer()
+        mediaPlayer = mp
+
+        runCatching {
+            mp.setSurface(currentSurface)
+            mp.setVideoScalingMode(MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT)
+            mp.setOnErrorListener { _, _, _ ->
+                if (generation == myGen) {
+                    prepared = false
+                    isStarted = false
+                }
+                true
+            }
+            mp.setOnVideoSizeChangedListener { _, w, h ->
+                if (generation == myGen && w > 0 && h > 0) {
+                    naturalWidth = w
+                    naturalHeight = h
+                    applyTransform(force = true)
+                }
+            }
+            mp.setOnPreparedListener { player ->
+                if (generation != myGen || loadedUri != uriString) return@setOnPreparedListener
+                prepared = true
+                if (player.videoWidth > 0 && player.videoHeight > 0) {
+                    naturalWidth = player.videoWidth
+                    naturalHeight = player.videoHeight
+                }
+                applyTransform(force = true)
+                runCatching { player.setVolume(pendingVolume, pendingVolume) }
+                val maxDur = runCatching { player.duration }.getOrDefault(0)
+                val target = if (maxDur > 0) {
+                    pendingSeekMs.coerceIn(0, (maxDur - 40).coerceAtLeast(0))
+                } else pendingSeekMs
+                lastSeekTargetMs = target
+                seekMediaPlayerCompat(player, target, exactFrame = !pendingPlay)
+                if (pendingPlay) {
+                    runCatching {
+                        player.start()
+                        isStarted = true
+                    }
+                }
+            }
+
+            if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+                mp.setDataSource(uri.path)
+            } else {
+                mp.setDataSource(appContext, uri)
+            }
+            mp.prepareAsync()
+        }.onFailure {
+            if (generation == myGen) {
+                releasePlayerOnly()
+            }
+        }
+    }
+
+    private fun applyTransform(force: Boolean) {
+        val w = if (viewWidth > 0) viewWidth else textureView.width
+        val h = if (viewHeight > 0) viewHeight else textureView.height
+        val vw = naturalWidth
+        val vh = naturalHeight
+        if (w <= 0 || h <= 0 || vw <= 0 || vh <= 0) return
+
+        val key = "${w}x${h}_${vw}x${vh}_${fitMode.name}"
+        if (!force && key == lastAppliedMatrixKey) return
+        lastAppliedMatrixKey = key
+
+        val viewW = w.toFloat()
+        val viewH = h.toFloat()
+        val vidW = vw.toFloat()
+        val vidH = vh.toFloat()
+
+        val scale = if (fitMode == ClipFitMode.FILL) {
+            maxOf(viewW / vidW, viewH / vidH)
         } else {
-            videoView.setVideoURI(videoUri)
+            minOf(viewW / vidW, viewH / vidH)
+        }
+        val sx = (vidW * scale) / viewW
+        val sy = (vidH * scale) / viewH
+        val matrix = Matrix().apply {
+            setScale(sx, sy, viewW / 2f, viewH / 2f)
+        }
+        textureView.setTransform(matrix)
+    }
+
+    private fun replaceSurface(newSurface: Surface) {
+        val old = surface
+        surface = newSurface
+        if (old != null && old !== newSurface) {
+            runCatching { mediaPlayer?.setSurface(null) }
+            runCatching { old.release() }
+        }
+    }
+
+    private fun releasePlayerOnly() {
+        generation++
+        prepared = false
+        val mp = mediaPlayer
+        mediaPlayer = null
+        val wasStarted = isStarted
+        isStarted = false
+        if (mp != null) {
+            if (wasStarted) {
+                runCatching { if (mp.isPlaying) mp.stop() }
+            }
+            runCatching { mp.setSurface(null) }
+            runCatching { mp.reset() }
+            runCatching { mp.release() }
+        }
+    }
+
+    fun releaseAll() {
+        releasePlayerOnly()
+        val oldSurface = surface
+        surface = null
+        if (oldSurface != null) {
+            runCatching { oldSurface.release() }
+        }
+        lastAppliedMatrixKey = ""
+    }
+}
+
+private fun seekMediaPlayerCompat(
+    mediaPlayer: MediaPlayer,
+    targetMs: Int,
+    exactFrame: Boolean
+) {
+    runCatching {
+        if (exactFrame && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            mediaPlayer.seekTo(targetMs.toLong(), MediaPlayer.SEEK_CLOSEST)
+        } else {
+            mediaPlayer.seekTo(targetMs)
         }
     }
 }
