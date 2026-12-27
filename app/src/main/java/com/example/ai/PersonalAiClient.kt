@@ -61,10 +61,16 @@ enum class AiImageStyle(
 object PersonalAiClient {
 
     const val GEMINI_MODEL = "gemini-3.5-flash-lite"
+    const val GEMINI_VISION_MODEL = "gemini-2.5-flash"
+    const val GEMINI_IMAGE_EDIT_MODEL = "gemini-2.5-flash-image"
     const val CLOUDFLARE_IMAGE_MODEL = "@cf/black-forest-labs/flux-1-schnell"
 
     private const val GEMINI_ENDPOINT =
         "https://generativelanguage.googleapis.com/v1beta/models/$GEMINI_MODEL:generateContent"
+    private const val GEMINI_VISION_ENDPOINT =
+        "https://generativelanguage.googleapis.com/v1beta/models/$GEMINI_VISION_MODEL:generateContent"
+    private const val GEMINI_IMAGE_EDIT_ENDPOINT =
+        "https://generativelanguage.googleapis.com/v1beta/models/$GEMINI_IMAGE_EDIT_MODEL:generateContent"
     private const val CF_BASE = "https://api.cloudflare.com/client/v4/accounts"
 
     private const val CONNECT_TIMEOUT_MS = 15_000
@@ -293,13 +299,18 @@ object PersonalAiClient {
         executeGeminiRequest(trimmedKey, payload)
     }
 
-    private fun executeGeminiRequest(apiKey: String, payload: JSONObject): AiResult<String> {
+    private fun executeGeminiRequest(
+        apiKey: String,
+        payload: JSONObject,
+        endpoint: String = GEMINI_ENDPOINT,
+        readTimeoutMs: Int = READ_TIMEOUT_GEMINI_MS
+    ): AiResult<String> {
         var conn: HttpURLConnection? = null
         return try {
-            conn = (URL(GEMINI_ENDPOINT).openConnection() as HttpURLConnection).apply {
+            conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = READ_TIMEOUT_GEMINI_MS
+                readTimeout = readTimeoutMs
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                 // Header auth avoids leaking API keys inside request URLs
@@ -326,6 +337,232 @@ object PersonalAiClient {
             conn?.disconnect()
         }
     }
+
+    suspend fun sendGeminiChatWithImage(
+        context: Context,
+        apiKey: String,
+        history: List<ChatTurn>,
+        userMessage: String,
+        imageBytes: ByteArray,
+        imageMimeType: String = "image/jpeg"
+    ): AiResult<String> = withContext(Dispatchers.IO) {
+        val trimmedKey = apiKey.trim()
+        if (trimmedKey.isEmpty()) {
+            return@withContext AiResult.Error("Gemini API key missing. Add it in AI Settings first.", isKeyIssue = true)
+        }
+        if (imageBytes.isEmpty()) {
+            return@withContext AiResult.Error("Selected image could not be read. Please pick another image.")
+        }
+        if (!hasInternetConnection(context)) {
+            return@withContext AiResult.Error("No internet connection. Check Wi-Fi or mobile data.")
+        }
+        val prompt = userMessage.trim().ifBlank { "Describe this image in detail." }
+        val base64 = Base64.encodeToString(imageBytes, Base64.NO_WRAP)
+        val payload = buildGeminiVisionPayload(history, prompt, base64, imageMimeType)
+        executeGeminiRequest(
+            apiKey = trimmedKey,
+            payload = payload,
+            endpoint = GEMINI_VISION_ENDPOINT,
+            readTimeoutMs = READ_TIMEOUT_GEMINI_MS
+        )
+    }
+
+    internal fun buildGeminiVisionPayload(
+        history: List<ChatTurn>,
+        userMessage: String,
+        imageBase64: String,
+        imageMimeType: String
+    ): JSONObject {
+        val contents = JSONArray()
+        history.takeLast(12).forEach { turn ->
+            if (turn.text.isNotBlank()) {
+                contents.put(
+                    JSONObject().apply {
+                        put("role", if (turn.role == "model") "model" else "user")
+                        put("parts", JSONArray().put(JSONObject().put("text", turn.text)))
+                    }
+                )
+            }
+        }
+        val userParts = JSONArray().apply {
+            put(
+                JSONObject().put(
+                    "inline_data",
+                    JSONObject().apply {
+                        put("mime_type", imageMimeType)
+                        put("data", imageBase64)
+                    }
+                )
+            )
+            put(JSONObject().put("text", userMessage))
+        }
+        contents.put(
+            JSONObject().apply {
+                put("role", "user")
+                put("parts", userParts)
+            }
+        )
+        return JSONObject().apply {
+            put(
+                "system_instruction",
+                JSONObject().put("parts", JSONArray().put(JSONObject().put("text", CHAT_SYSTEM_INSTRUCTION)))
+            )
+            put("contents", contents)
+            put(
+                "generationConfig",
+                JSONObject().apply {
+                    put("temperature", 0.7)
+                    put("maxOutputTokens", 1400)
+                }
+            )
+        }
+    }
+
+    suspend fun editImageWithGemini(
+        context: Context,
+        apiKey: String,
+        userPrompt: String,
+        style: AiImageStyle,
+        size: AiImageSize,
+        imageBytes: ByteArray,
+        imageMimeType: String = "image/jpeg"
+    ): AiResult<GeneratedImagePayload> = withContext(Dispatchers.IO) {
+        val trimmedKey = apiKey.trim()
+        if (trimmedKey.isEmpty()) {
+            return@withContext AiResult.Error("Gemini API key missing. Add it in AI Settings first.", isKeyIssue = true)
+        }
+        val cleanPrompt = userPrompt.trim()
+        if (cleanPrompt.isEmpty()) {
+            return@withContext AiResult.Error("Please write what edit you want on your image.")
+        }
+        if (imageBytes.isEmpty()) {
+            return@withContext AiResult.Error("Selected image could not be read. Please pick another image.")
+        }
+        if (!hasInternetConnection(context)) {
+            return@withContext AiResult.Error("No internet connection. Check Wi-Fi or mobile data.")
+        }
+
+        val base64 = Base64.encodeToString(imageBytes, Base64.NO_WRAP)
+        val payload = buildGeminiImageEditPayload(cleanPrompt, style, size, base64, imageMimeType)
+
+        var conn: HttpURLConnection? = null
+        try {
+            conn = (URL(GEMINI_IMAGE_EDIT_ENDPOINT).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_IMAGE_MS
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                setRequestProperty("x-goog-api-key", trimmedKey)
+            }
+            conn.outputStream.bufferedWriter(Charsets.UTF_8).use { writer ->
+                writer.write(payload.toString())
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                return@withContext mapHttpError("Gemini", code, body)
+            }
+
+            val parsed = parseGeminiImageReply(body)
+            if (parsed == null) {
+                val fallbackText = parseGeminiReply(body)?.trim()
+                val msg = if (!fallbackText.isNullOrBlank()) {
+                    fallbackText.take(180)
+                } else {
+                    "Gemini did not return an edited image. Try describing your edit differently."
+                }
+                return@withContext AiResult.Error(msg)
+            }
+
+            val decoded = runCatching { Base64.decode(parsed.second, Base64.DEFAULT) }.getOrNull()
+            if (decoded == null || decoded.isEmpty()) {
+                return@withContext AiResult.Error("Could not decode the edited image. Please try again.")
+            }
+            val isPng = parsed.first.contains("png", ignoreCase = true) || isPngMagicBytes(decoded)
+            val cropped = cropImageToAspectRatio(decoded, size, isPng)
+            AiResult.Success(
+                GeneratedImagePayload(
+                    bytes = cropped,
+                    extension = if (isPng) "png" else "jpg",
+                    mimeType = if (isPng) "image/png" else "image/jpeg"
+                )
+            )
+        } catch (t: Throwable) {
+            mapNetworkException("Gemini", t)
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    internal fun buildGeminiImageEditPayload(
+        userPrompt: String,
+        style: AiImageStyle,
+        size: AiImageSize,
+        imageBase64: String,
+        imageMimeType: String
+    ): JSONObject {
+        val composition = when (size) {
+            AiImageSize.SHORT_9_16 -> "vertical portrait composition"
+            AiImageSize.LONG_16_9 -> "wide landscape composition"
+            AiImageSize.SQUARE_1_1 -> "balanced square composition"
+        }
+        val combinedInstruction =
+            "Edit the provided image according to this instruction: $userPrompt. " +
+                "Visual style: ${style.label} (${style.promptHint}). " +
+                "Framing: $composition. Return the edited image."
+        val parts = JSONArray().apply {
+            put(
+                JSONObject().put(
+                    "inline_data",
+                    JSONObject().apply {
+                        put("mime_type", imageMimeType)
+                        put("data", imageBase64)
+                    }
+                )
+            )
+            put(JSONObject().put("text", combinedInstruction))
+        }
+        return JSONObject().apply {
+            put(
+                "contents",
+                JSONArray().put(
+                    JSONObject().apply {
+                        put("role", "user")
+                        put("parts", parts)
+                    }
+                )
+            )
+            put(
+                "generationConfig",
+                JSONObject().apply {
+                    put("responseModalities", JSONArray().put("TEXT").put("IMAGE"))
+                }
+            )
+        }
+    }
+
+    internal fun parseGeminiImageReply(body: String): Pair<String, String>? = runCatching {
+        val obj = JSONObject(body)
+        val candidates = obj.optJSONArray("candidates") ?: return@runCatching null
+        for (c in 0 until candidates.length()) {
+            val parts = candidates.optJSONObject(c)
+                ?.optJSONObject("content")
+                ?.optJSONArray("parts") ?: continue
+            for (i in 0 until parts.length()) {
+                val part = parts.optJSONObject(i) ?: continue
+                val inline = part.optJSONObject("inlineData") ?: part.optJSONObject("inline_data") ?: continue
+                val data = inline.optString("data", "").trim()
+                if (data.isNotEmpty()) {
+                    val mime = inline.optString("mimeType", "")
+                        .ifBlank { inline.optString("mime_type", "image/png") }
+                    return@runCatching mime to data
+                }
+            }
+        }
+        null
+    }.getOrNull()
 
     private fun parseGeminiReply(body: String): String? = runCatching {
         val obj = JSONObject(body)

@@ -1,6 +1,7 @@
 package com.example.viewmodel
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.AiImageSize
@@ -8,6 +9,7 @@ import com.example.ai.AiImageStyle
 import com.example.ai.AiKeyStore
 import com.example.ai.AiResult
 import com.example.ai.ChatTurn
+import com.example.ai.ImageUploadHelper
 import com.example.ai.PersonalAiClient
 import com.example.ai.SavedAiKeys
 import com.example.data.AiChatMessage
@@ -67,6 +69,12 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
     private val _chatError = MutableStateFlow<AiErrorBanner?>(null)
     val chatError: StateFlow<AiErrorBanner?> = _chatError.asStateFlow()
 
+    private val _pendingChatImagePath = MutableStateFlow<String?>(null)
+    val pendingChatImagePath: StateFlow<String?> = _pendingChatImagePath.asStateFlow()
+
+    private val _isPreparingChatImage = MutableStateFlow(false)
+    val isPreparingChatImage: StateFlow<Boolean> = _isPreparingChatImage.asStateFlow()
+
     // AI Image state
     private val _selectedSize = MutableStateFlow(AiImageSize.SHORT_9_16)
     val selectedSize: StateFlow<AiImageSize> = _selectedSize.asStateFlow()
@@ -88,6 +96,12 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
 
     private val _activeImage = MutableStateFlow<AiGeneratedImageRecord?>(null)
     val activeImage: StateFlow<AiGeneratedImageRecord?> = _activeImage.asStateFlow()
+
+    private val _pendingEditImagePath = MutableStateFlow<String?>(null)
+    val pendingEditImagePath: StateFlow<String?> = _pendingEditImagePath.asStateFlow()
+
+    private val _isPreparingEditImage = MutableStateFlow(false)
+    val isPreparingEditImage: StateFlow<Boolean> = _isPreparingEditImage.asStateFlow()
 
     private val _actionMessage = MutableStateFlow<String?>(null)
     val actionMessage: StateFlow<String?> = _actionMessage.asStateFlow()
@@ -225,9 +239,33 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
         persistChats(finalList)
     }
 
+    fun attachChatImage(uri: Uri) {
+        if (_isPreparingChatImage.value) return
+        viewModelScope.launch {
+            _isPreparingChatImage.value = true
+            _chatError.value = null
+            val prepared = ImageUploadHelper.prepareAndCacheImage(
+                context = getApplication(),
+                uri = uri,
+                folderName = "ai_chat_uploads"
+            )
+            _isPreparingChatImage.value = false
+            if (prepared != null) {
+                _pendingChatImagePath.value = prepared.file.absolutePath
+            } else {
+                _chatError.value = AiErrorBanner("Could not load that image. Please try another photo.")
+            }
+        }
+    }
+
+    fun clearChatImage() {
+        _pendingChatImagePath.value = null
+    }
+
     fun sendChatMessage(rawText: String) {
+        val attachedPath = _pendingChatImagePath.value
         val text = rawText.trim()
-        if (text.isEmpty() || _isChatSending.value) return
+        if ((text.isEmpty() && attachedPath.isNullOrBlank()) || _isChatSending.value) return
 
         val key = _keys.value.geminiApiKey
         if (key.isBlank()) {
@@ -239,6 +277,7 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
         }
 
         _chatError.value = null
+        val displayText = text.ifEmpty { "Describe this image." }
         val sessionId = _activeSessionId.value ?: run {
             val fresh = AiChatSession(title = "New Chat")
             _chatSessions.value = listOf(fresh) + _chatSessions.value
@@ -250,12 +289,17 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
         val historyTurns = currentSession.messages.map { ChatTurn(it.role, it.text) }
         val userMsg = AiChatMessage(
             role = "user",
-            text = text,
-            isRtl = containsUrduOrArabic(text)
+            text = displayText,
+            isRtl = containsUrduOrArabic(displayText),
+            imagePath = attachedPath
         )
         val newTitle = if (currentSession.messages.isEmpty()) {
-            text.replace('\n', ' ').take(32).ifBlank { "New Chat" }
+            displayText.replace('\n', ' ').take(32).ifBlank { "New Chat" }
         } else currentSession.title
+
+        if (attachedPath != null) {
+            _pendingChatImagePath.value = null
+        }
 
         updateSession(sessionId) { s ->
             s.copy(
@@ -267,12 +311,26 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
 
         viewModelScope.launch {
             _isChatSending.value = true
-            val result = PersonalAiClient.sendGeminiChat(
-                context = getApplication(),
-                apiKey = key,
-                history = historyTurns,
-                userMessage = text
-            )
+            val result = if (!attachedPath.isNullOrBlank()) {
+                val imageBytes = withContext(Dispatchers.IO) {
+                    runCatching { File(attachedPath).readBytes() }.getOrDefault(ByteArray(0))
+                }
+                PersonalAiClient.sendGeminiChatWithImage(
+                    context = getApplication(),
+                    apiKey = key,
+                    history = historyTurns,
+                    userMessage = displayText,
+                    imageBytes = imageBytes,
+                    imageMimeType = "image/jpeg"
+                )
+            } else {
+                PersonalAiClient.sendGeminiChat(
+                    context = getApplication(),
+                    apiKey = key,
+                    history = historyTurns,
+                    userMessage = text
+                )
+            }
             _isChatSending.value = false
             when (result) {
                 is AiResult.Success -> {
@@ -324,6 +382,29 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
         _activeImage.value = record
     }
 
+    fun attachEditImage(uri: Uri) {
+        if (_isPreparingEditImage.value) return
+        viewModelScope.launch {
+            _isPreparingEditImage.value = true
+            _imageError.value = null
+            val prepared = ImageUploadHelper.prepareAndCacheImage(
+                context = getApplication(),
+                uri = uri,
+                folderName = "ai_edit_uploads"
+            )
+            _isPreparingEditImage.value = false
+            if (prepared != null) {
+                _pendingEditImagePath.value = prepared.file.absolutePath
+            } else {
+                _imageError.value = AiErrorBanner("Could not load that image. Please try another photo.")
+            }
+        }
+    }
+
+    fun clearEditImage() {
+        _pendingEditImagePath.value = null
+    }
+
     fun generateImage(rawDescription: String) {
         val description = rawDescription.trim()
         if (description.isEmpty()) {
@@ -338,6 +419,62 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
                 message = "Gemini API key missing. Add it in Settings to convert your idea into a prompt.",
                 isKeyIssue = true
             )
+            return
+        }
+
+        // If the user attached their own image, edit it with Gemini (gemini-2.5-flash-image).
+        // Otherwise fall straight through to the existing Cloudflare text-to-image code path unchanged.
+        val editPath = _pendingEditImagePath.value
+        if (!editPath.isNullOrBlank()) {
+            val size = _selectedSize.value
+            val style = _selectedStyle.value
+            _imageError.value = null
+            viewModelScope.launch {
+                _isGeneratingImage.value = true
+                _imageProgressStep.value = "Editing your image with Gemini..."
+                val imageBytes = withContext(Dispatchers.IO) {
+                    runCatching { File(editPath).readBytes() }.getOrDefault(ByteArray(0))
+                }
+                val editResult = PersonalAiClient.editImageWithGemini(
+                    context = getApplication(),
+                    apiKey = savedKeys.geminiApiKey,
+                    userPrompt = description,
+                    style = style,
+                    size = size,
+                    imageBytes = imageBytes,
+                    imageMimeType = "image/jpeg"
+                )
+                when (editResult) {
+                    is AiResult.Success -> {
+                        val payload = editResult.data
+                        val recordId = UUID.randomUUID().toString()
+                        val file = withContext(Dispatchers.IO) {
+                            historyStore.saveImageFile(recordId, payload.bytes, payload.extension)
+                        }
+                        val record = AiGeneratedImageRecord(
+                            id = recordId,
+                            originalPrompt = description,
+                            expandedPrompt = "Edited image: $description (${style.label})",
+                            styleLabel = "${style.label} Edit",
+                            sizeLabel = size.label,
+                            width = size.width,
+                            height = size.height,
+                            filePath = file.absolutePath,
+                            mimeType = payload.mimeType
+                        )
+                        val updated = listOf(record) + _imageHistory.value
+                        _imageHistory.value = updated
+                        _activeImage.value = record
+                        withContext(Dispatchers.IO) { historyStore.saveImagesMeta(updated) }
+                        _actionMessage.value = "Image edited successfully"
+                    }
+                    is AiResult.Error -> {
+                        _imageError.value = AiErrorBanner(editResult.message, editResult.isKeyIssue)
+                    }
+                }
+                _isGeneratingImage.value = false
+                _imageProgressStep.value = ""
+            }
             return
         }
         if (!savedKeys.hasCloudflareKeys) {

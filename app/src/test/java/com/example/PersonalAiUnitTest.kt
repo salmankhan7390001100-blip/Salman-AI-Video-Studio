@@ -2,6 +2,8 @@ package com.example
 
 import com.example.ai.AiImageSize
 import com.example.ai.AiImageStyle
+import com.example.ai.ChatTurn
+import com.example.ai.ImageUploadHelper
 import com.example.ai.PersonalAiClient
 import com.example.data.AiChatMessage
 import com.example.data.AiChatSession
@@ -165,5 +167,68 @@ class PersonalAiUnitTest {
 
         val squareBytes = PersonalAiClient.cropImageToAspectRatio(raw, AiImageSize.SQUARE_1_1, isPng = true)
         assertEquals(raw.size, squareBytes.size)
+    }
+
+    @Test
+    fun geminiVisionAndEditPayloads_includeInlineImageAndExpectedModels() {
+        assertEquals("gemini-2.5-flash", PersonalAiClient.GEMINI_VISION_MODEL)
+        assertEquals("gemini-2.5-flash-image", PersonalAiClient.GEMINI_IMAGE_EDIT_MODEL)
+
+        val vision = PersonalAiClient.buildGeminiVisionPayload(
+            history = listOf(ChatTurn("user", "Salam")),
+            userMessage = "Is tasveer mein kya hai?",
+            imageBase64 = "AAAA",
+            imageMimeType = "image/jpeg"
+        )
+        val contents = vision.getJSONArray("contents")
+        assertEquals(2, contents.length())
+        val lastParts = contents.getJSONObject(1).getJSONArray("parts")
+        assertEquals("image/jpeg", lastParts.getJSONObject(0).getJSONObject("inline_data").getString("mime_type"))
+        assertEquals("AAAA", lastParts.getJSONObject(0).getJSONObject("inline_data").getString("data"))
+        assertEquals("Is tasveer mein kya hai?", lastParts.getJSONObject(1).getString("text"))
+
+        val edit = PersonalAiClient.buildGeminiImageEditPayload(
+            userPrompt = "make this cartoon style",
+            style = AiImageStyle.CARTOON,
+            size = AiImageSize.SHORT_9_16,
+            imageBase64 = "BBBB",
+            imageMimeType = "image/jpeg"
+        )
+        val modalities = edit.getJSONObject("generationConfig").getJSONArray("responseModalities")
+        assertEquals("TEXT", modalities.getString(0))
+        assertEquals("IMAGE", modalities.getString(1))
+        val editParts = edit.getJSONArray("contents").getJSONObject(0).getJSONArray("parts")
+        assertEquals("BBBB", editParts.getJSONObject(0).getJSONObject("inline_data").getString("data"))
+        assertTrue(editParts.getJSONObject(1).getString("text").contains("make this cartoon style"))
+    }
+
+    @Test
+    fun parseGeminiImageReply_supportsCamelAndSnakeCase() {
+        val camel = """{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"YWJj"}}]}}]}"""
+        assertEquals("image/png" to "YWJj", PersonalAiClient.parseGeminiImageReply(camel))
+
+        val snake = """{"candidates":[{"content":{"parts":[{"inline_data":{"mime_type":"image/jpeg","data":"eHl6"}}]}}]}"""
+        assertEquals("image/jpeg" to "eHl6", PersonalAiClient.parseGeminiImageReply(snake))
+    }
+
+    @Test
+    fun chatHistoryCodec_roundTripsOptionalImagePath() {
+        val session = AiChatSession(
+            id = "chat-img",
+            title = "Photo Q&A",
+            messages = listOf(
+                AiChatMessage(role = "user", text = "What is this?", imagePath = "/files/att_1.jpg"),
+                AiChatMessage(role = "model", text = "This is a mountain.")
+            )
+        )
+        val decoded = AiHistoryJsonCodec.decodeSessions(AiHistoryJsonCodec.encodeSessions(listOf(session)))
+        assertEquals("/files/att_1.jpg", decoded[0].messages[0].imagePath)
+        assertEquals(null, decoded[0].messages[1].imagePath)
+    }
+
+    @Test
+    fun imageUploadSampleSize_downscalesLargePhotos() {
+        assertEquals(1, ImageUploadHelper.calculateInSampleSize(1024, 768, 1024))
+        assertTrue(ImageUploadHelper.calculateInSampleSize(4032, 3024, 1024) >= 2)
     }
 }

@@ -1,6 +1,10 @@
 package com.example.ui.screens
 
+import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -28,6 +32,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddToQueue
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
@@ -98,6 +103,10 @@ fun AiImageScreen(
     activeImage: AiGeneratedImageRecord?,
     history: List<AiGeneratedImageRecord>,
     hasAllKeys: Boolean,
+    attachedImagePath: String? = null,
+    isPreparingImage: Boolean = false,
+    onAttachImage: (Uri) -> Unit = {},
+    onClearAttachedImage: () -> Unit = {},
     onBack: () -> Unit,
     onOpenSettings: () -> Unit,
     onSelectSize: (AiImageSize) -> Unit,
@@ -114,6 +123,11 @@ fun AiImageScreen(
 
     var promptText by remember { mutableStateOf("") }
     var fullScreenRecord by remember { mutableStateOf<AiGeneratedImageRecord?>(null) }
+    val imagePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) onAttachImage(uri)
+    }
 
     Column(
         modifier = Modifier
@@ -226,6 +240,95 @@ fun AiImageScreen(
                             .testTag("ai_image_prompt_input")
                     )
 
+                    // Optional source image picker for Gemini image editing
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Surface(
+                            color = StudioSurface,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (attachedImagePath != null) StudioNeon else StudioBorder
+                            ),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable(enabled = !isGenerating && !isPreparingImage) {
+                                    imagePickerLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                }
+                                .testTag("ai_image_add_source_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (isPreparingImage) {
+                                    CircularProgressIndicator(
+                                        color = StudioNeon,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Add,
+                                        contentDescription = "Add your image",
+                                        tint = StudioNeon,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                Text(
+                                    text = if (attachedImagePath != null) "Change image" else "Add your image (optional)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = StudioTextPrimary,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+
+                        if (!attachedImagePath.isNullOrBlank()) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                AsyncImage(
+                                    model = File(attachedImagePath),
+                                    contentDescription = "Selected image to edit",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(52.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .border(1.dp, StudioNeon, RoundedCornerShape(10.dp))
+                                )
+                                IconButton(
+                                    onClick = onClearAttachedImage,
+                                    modifier = Modifier.testTag("ai_image_remove_source_button")
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(24.dp)
+                                            .clip(CircleShape)
+                                            .background(StudioSurface)
+                                            .border(1.dp, StudioBorder, CircleShape),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Remove selected image",
+                                            tint = StudioTextPrimary,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     Text("Size", style = MaterialTheme.typography.labelLarge, color = StudioTextSecondary)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(AiImageSize.entries) { size ->
@@ -249,9 +352,14 @@ fun AiImageScreen(
                     }
 
                     NeonActionButton(
-                        text = if (isGenerating) "Generating..." else "Generate Image",
+                        text = when {
+                            isGenerating && attachedImagePath != null -> "Editing..."
+                            isGenerating -> "Generating..."
+                            attachedImagePath != null -> "Edit Image with AI"
+                            else -> "Generate Image"
+                        },
                         icon = Icons.Rounded.AutoAwesome,
-                        enabled = !isGenerating && promptText.isNotBlank(),
+                        enabled = !isGenerating && !isPreparingImage && promptText.isNotBlank(),
                         onClick = { onGenerate(promptText) },
                         modifier = Modifier
                             .fillMaxWidth()

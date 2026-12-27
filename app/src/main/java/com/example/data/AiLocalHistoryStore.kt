@@ -11,7 +11,8 @@ data class AiChatMessage(
     val role: String, // "user" or "model"
     val text: String,
     val timestamp: Long = System.currentTimeMillis(),
-    val isRtl: Boolean = false
+    val isRtl: Boolean = false,
+    val imagePath: String? = null
 )
 
 data class AiChatSession(
@@ -52,6 +53,9 @@ object AiHistoryJsonCodec {
                             put("text", m.text)
                             put("timestamp", m.timestamp)
                             put("isRtl", m.isRtl)
+                            if (!m.imagePath.isNullOrBlank()) {
+                                put("imagePath", m.imagePath)
+                            }
                         }
                     )
                 }
@@ -79,7 +83,8 @@ object AiHistoryJsonCodec {
                                     role = m.optString("role", "user"),
                                     text = m.optString("text", ""),
                                     timestamp = m.optLong("timestamp", 0L),
-                                    isRtl = m.optBoolean("isRtl", false)
+                                    isRtl = m.optBoolean("isRtl", false),
+                                    imagePath = m.optString("imagePath", "").takeIf { it.isNotBlank() }
                                 )
                             )
                         }

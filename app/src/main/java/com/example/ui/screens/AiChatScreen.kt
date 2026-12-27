@@ -3,7 +3,11 @@ package com.example.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -33,9 +37,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddComment
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ErrorOutline
@@ -69,9 +75,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import java.io.File
 import com.example.data.AiChatMessage
 import com.example.data.AiChatSession
 import com.example.ui.theme.InterFontFamily
@@ -110,6 +120,10 @@ fun AiChatScreen(
     isSending: Boolean,
     errorBanner: AiErrorBanner?,
     hasGeminiKey: Boolean,
+    attachedImagePath: String? = null,
+    isPreparingImage: Boolean = false,
+    onAttachImage: (Uri) -> Unit = {},
+    onClearAttachedImage: () -> Unit = {},
     onBack: () -> Unit,
     onOpenSettings: () -> Unit,
     onNewChat: () -> Unit,
@@ -124,6 +138,11 @@ fun AiChatScreen(
     var inputText by remember { mutableStateOf("") }
     var showHistorySheet by remember { mutableStateOf(false) }
     var copiedMessageId by remember { mutableStateOf<String?>(null) }
+    val chatImagePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) onAttachImage(uri)
+    }
 
     val activeSession = remember(sessions, activeSessionId) {
         sessions.firstOrNull { it.id == activeSessionId } ?: sessions.firstOrNull()
@@ -374,16 +393,97 @@ fun AiChatScreen(
             }
         }
 
+        // Attached image preview strip (shown only when user picks an image)
+        if (!attachedImagePath.isNullOrBlank()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(StudioPanel)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                AsyncImage(
+                    model = File(attachedImagePath),
+                    contentDescription = "Attached image preview",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .border(1.dp, StudioNeon, RoundedCornerShape(10.dp))
+                )
+                Text(
+                    text = "Image attached • ask anything about it",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = StudioNeon,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(
+                    onClick = onClearAttachedImage,
+                    modifier = Modifier.testTag("ai_chat_remove_image_button")
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clip(CircleShape)
+                            .background(StudioSurface)
+                            .border(1.dp, StudioBorder, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Remove attached image",
+                            tint = StudioTextPrimary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+            }
+        }
+
         // Bottom input bar
+        val canSend = (inputText.isNotBlank() || !attachedImagePath.isNullOrBlank()) && !isSending && !isPreparingImage
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(StudioPanel)
                 .border(1.dp, StudioBorder)
-                .padding(horizontal = 10.dp, vertical = 8.dp),
+                .padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(StudioSurface)
+                    .border(1.dp, if (attachedImagePath != null) StudioNeon else StudioBorder, CircleShape)
+                    .clickable(enabled = !isSending && !isPreparingImage) {
+                        chatImagePicker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    }
+                    .testTag("ai_chat_attach_image_button"),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isPreparingImage) {
+                    CircularProgressIndicator(
+                        color = StudioNeon,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(18.dp)
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = "Attach image from gallery",
+                        tint = StudioNeon,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+
             OutlinedTextField(
                 value = inputText,
                 onValueChange = { inputText = it },
@@ -410,10 +510,8 @@ fun AiChatScreen(
                 modifier = Modifier
                     .size(48.dp)
                     .clip(CircleShape)
-                    .background(
-                        if (inputText.isNotBlank() && !isSending) StudioNeon else StudioSurface
-                    )
-                    .clickable(enabled = inputText.isNotBlank() && !isSending) {
+                    .background(if (canSend) StudioNeon else StudioSurface)
+                    .clickable(enabled = canSend) {
                         val toSend = inputText
                         inputText = ""
                         onSendMessage(toSend)
@@ -424,7 +522,7 @@ fun AiChatScreen(
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.Send,
                     contentDescription = "Send message",
-                    tint = if (inputText.isNotBlank() && !isSending) StudioOnPrimary else StudioTextMuted,
+                    tint = if (canSend) StudioOnPrimary else StudioTextMuted,
                     modifier = Modifier.size(20.dp)
                 )
             }
@@ -552,6 +650,20 @@ private fun ChatBubbleItem(
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            if (!message.imagePath.isNullOrBlank()) {
+                val imgFile = File(message.imagePath)
+                if (imgFile.exists()) {
+                    AsyncImage(
+                        model = imgFile,
+                        contentDescription = "Attached image",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(180.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                    )
+                }
+            }
             CompositionLocalProvider(
                 LocalLayoutDirection provides if (isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
             ) {

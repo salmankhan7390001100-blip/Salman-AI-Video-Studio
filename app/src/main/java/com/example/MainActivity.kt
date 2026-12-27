@@ -96,6 +96,8 @@ fun SalmanStudioApp(
     val activeSessionId by personalAiViewModel.activeSessionId.collectAsStateWithLifecycle()
     val isChatSending by personalAiViewModel.isChatSending.collectAsStateWithLifecycle()
     val chatError by personalAiViewModel.chatError.collectAsStateWithLifecycle()
+    val pendingChatImagePath by personalAiViewModel.pendingChatImagePath.collectAsStateWithLifecycle()
+    val isPreparingChatImage by personalAiViewModel.isPreparingChatImage.collectAsStateWithLifecycle()
     val selectedImageSize by personalAiViewModel.selectedSize.collectAsStateWithLifecycle()
     val selectedImageStyle by personalAiViewModel.selectedStyle.collectAsStateWithLifecycle()
     val isGeneratingImage by personalAiViewModel.isGeneratingImage.collectAsStateWithLifecycle()
@@ -103,6 +105,8 @@ fun SalmanStudioApp(
     val imageError by personalAiViewModel.imageError.collectAsStateWithLifecycle()
     val activeGeneratedImage by personalAiViewModel.activeImage.collectAsStateWithLifecycle()
     val imageHistory by personalAiViewModel.imageHistory.collectAsStateWithLifecycle()
+    val pendingEditImagePath by personalAiViewModel.pendingEditImagePath.collectAsStateWithLifecycle()
+    val isPreparingEditImage by personalAiViewModel.isPreparingEditImage.collectAsStateWithLifecycle()
     val aiActionMessage by personalAiViewModel.actionMessage.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -266,6 +270,10 @@ fun SalmanStudioApp(
                         isSending = isChatSending,
                         errorBanner = chatError,
                         hasGeminiKey = savedAiKeys.hasGeminiKey,
+                        attachedImagePath = pendingChatImagePath,
+                        isPreparingImage = isPreparingChatImage,
+                        onAttachImage = personalAiViewModel::attachChatImage,
+                        onClearAttachedImage = personalAiViewModel::clearChatImage,
                         onBack = viewModel::navigateBack,
                         onOpenSettings = viewModel::openSettings,
                         onNewChat = personalAiViewModel::newChat,
@@ -286,6 +294,10 @@ fun SalmanStudioApp(
                         activeImage = activeGeneratedImage,
                         history = imageHistory,
                         hasAllKeys = savedAiKeys.hasGeminiKey && savedAiKeys.hasCloudflareKeys,
+                        attachedImagePath = pendingEditImagePath,
+                        isPreparingImage = isPreparingEditImage,
+                        onAttachImage = personalAiViewModel::attachEditImage,
+                        onClearAttachedImage = personalAiViewModel::clearEditImage,
                         onBack = viewModel::navigateBack,
                         onOpenSettings = viewModel::openSettings,
                         onSelectSize = personalAiViewModel::selectSize,
