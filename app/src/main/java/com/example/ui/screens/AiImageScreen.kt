@@ -128,6 +128,11 @@ fun AiImageScreen(
     ) { uri ->
         if (uri != null) onAttachImage(uri)
     }
+    val fallbackImagePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) onAttachImage(uri)
+    }
 
     Column(
         modifier = Modifier
@@ -257,9 +262,13 @@ fun AiImageScreen(
                                 .height(48.dp)
                                 .clip(RoundedCornerShape(12.dp))
                                 .clickable(enabled = !isGenerating && !isPreparingImage) {
-                                    imagePickerLauncher.launch(
-                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                    )
+                                    runCatching {
+                                        imagePickerLauncher.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                        )
+                                    }.onFailure {
+                                        runCatching { fallbackImagePicker.launch("image/*") }
+                                    }
                                 }
                                 .testTag("ai_image_add_source_button")
                         ) {

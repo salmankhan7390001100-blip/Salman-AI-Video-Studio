@@ -9,6 +9,7 @@ import com.example.ai.AiImageStyle
 import com.example.ai.AiKeyStore
 import com.example.ai.AiResult
 import com.example.ai.ChatTurn
+import com.example.ai.ImageLoadResult
 import com.example.ai.ImageUploadHelper
 import com.example.ai.PersonalAiClient
 import com.example.ai.SavedAiKeys
@@ -244,17 +245,22 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch {
             _isPreparingChatImage.value = true
             _chatError.value = null
-            val prepared = ImageUploadHelper.prepareAndCacheImage(
-                context = getApplication(),
-                uri = uri,
-                folderName = "ai_chat_uploads"
-            )
-            _isPreparingChatImage.value = false
-            if (prepared != null) {
-                _pendingChatImagePath.value = prepared.file.absolutePath
-            } else {
-                _chatError.value = AiErrorBanner("Could not load that image. Please try another photo.")
+            when (
+                val result = ImageUploadHelper.loadAndPrepareImage(
+                    context = getApplication(),
+                    uri = uri,
+                    folderName = "ai_chat_uploads",
+                    useCacheDir = false
+                )
+            ) {
+                is ImageLoadResult.Success -> {
+                    _pendingChatImagePath.value = result.image.file.absolutePath
+                }
+                is ImageLoadResult.Error -> {
+                    _chatError.value = AiErrorBanner(result.message)
+                }
             }
+            _isPreparingChatImage.value = false
         }
     }
 
@@ -387,17 +393,22 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch {
             _isPreparingEditImage.value = true
             _imageError.value = null
-            val prepared = ImageUploadHelper.prepareAndCacheImage(
-                context = getApplication(),
-                uri = uri,
-                folderName = "ai_edit_uploads"
-            )
-            _isPreparingEditImage.value = false
-            if (prepared != null) {
-                _pendingEditImagePath.value = prepared.file.absolutePath
-            } else {
-                _imageError.value = AiErrorBanner("Could not load that image. Please try another photo.")
+            when (
+                val result = ImageUploadHelper.loadAndPrepareImage(
+                    context = getApplication(),
+                    uri = uri,
+                    folderName = "ai_edit_cache",
+                    useCacheDir = true
+                )
+            ) {
+                is ImageLoadResult.Success -> {
+                    _pendingEditImagePath.value = result.image.file.absolutePath
+                }
+                is ImageLoadResult.Error -> {
+                    _imageError.value = AiErrorBanner(result.message)
+                }
             }
+            _isPreparingEditImage.value = false
         }
     }
 

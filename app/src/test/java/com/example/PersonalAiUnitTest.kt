@@ -18,7 +18,12 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.Uri
+import com.example.ai.ImageLoadResult
+import kotlinx.coroutines.runBlocking
+import org.robolectric.RuntimeEnvironment
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 
@@ -230,5 +235,48 @@ class PersonalAiUnitTest {
     fun imageUploadSampleSize_downscalesLargePhotos() {
         assertEquals(1, ImageUploadHelper.calculateInSampleSize(1024, 768, 1024))
         assertTrue(ImageUploadHelper.calculateInSampleSize(4032, 3024, 1024) >= 2)
+    }
+
+    @Test
+    fun loadAndPrepareImage_returnsRealErrorOnEmptyOrCorruptFile(): Unit = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val emptyFile = File.createTempFile("empty_test_", ".jpg", context.cacheDir).apply {
+            writeBytes(ByteArray(0))
+        }
+        val emptyResult = ImageUploadHelper.loadAndPrepareImage(context, Uri.fromFile(emptyFile))
+        assertTrue(emptyResult is ImageLoadResult.Error)
+        assertTrue((emptyResult as ImageLoadResult.Error).message.contains("empty", ignoreCase = true))
+        emptyFile.delete()
+
+        val missingFile = File(context.cacheDir, "does_not_exist_12345.jpg")
+        val missingResult = ImageUploadHelper.loadAndPrepareImage(context, Uri.fromFile(missingFile))
+        assertTrue("Expected Error for missing file but got $missingResult", missingResult is ImageLoadResult.Error)
+        assertTrue((missingResult as ImageLoadResult.Error).message.isNotBlank())
+    }
+
+    @Test
+    fun loadAndPrepareImage_loadsAndConvertsLargePngToJpegInCache(): Unit = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val srcFile = File.createTempFile("sample_src_", ".png", context.cacheDir)
+        val bmp = Bitmap.createBitmap(1600, 1200, Bitmap.Config.ARGB_8888)
+        srcFile.outputStream().use { out -> bmp.compress(Bitmap.CompressFormat.PNG, 100, out) }
+        bmp.recycle()
+
+        val result = ImageUploadHelper.loadAndPrepareImage(
+            context = context,
+            uri = Uri.fromFile(srcFile),
+            folderName = "ai_edit_cache",
+            useCacheDir = true
+        )
+        srcFile.delete()
+
+        assertTrue("Expected Success but got $result", result is ImageLoadResult.Success)
+        val prepared = (result as ImageLoadResult.Success).image
+        assertTrue(prepared.file.exists())
+        assertTrue(prepared.file.length() > 0L)
+        assertEquals("image/jpeg", prepared.mimeType)
+        assertTrue(prepared.width <= 1024)
+        assertTrue(prepared.height <= 1024)
+        prepared.file.delete()
     }
 }

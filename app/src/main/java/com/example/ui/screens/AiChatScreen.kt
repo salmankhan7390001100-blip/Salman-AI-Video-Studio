@@ -143,6 +143,11 @@ fun AiChatScreen(
     ) { uri ->
         if (uri != null) onAttachImage(uri)
     }
+    val fallbackChatImagePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) onAttachImage(uri)
+    }
 
     val activeSession = remember(sessions, activeSessionId) {
         sessions.firstOrNull { it.id == activeSessionId } ?: sessions.firstOrNull()
@@ -461,9 +466,13 @@ fun AiChatScreen(
                     .background(StudioSurface)
                     .border(1.dp, if (attachedImagePath != null) StudioNeon else StudioBorder, CircleShape)
                     .clickable(enabled = !isSending && !isPreparingImage) {
-                        chatImagePicker.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                        )
+                        runCatching {
+                            chatImagePicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        }.onFailure {
+                            runCatching { fallbackChatImagePicker.launch("image/*") }
+                        }
                     }
                     .testTag("ai_chat_attach_image_button"),
                 contentAlignment = Alignment.Center
