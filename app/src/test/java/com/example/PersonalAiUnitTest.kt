@@ -14,6 +14,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import java.io.ByteArrayOutputStream
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 
@@ -113,5 +116,54 @@ class PersonalAiUnitTest {
         assertEquals("Islamic", decoded[0].styleLabel)
         assertEquals(576, decoded[0].width)
         assertEquals(1024, decoded[0].height)
+    }
+
+    @Test
+    fun cloudflarePayload_containsOnlyPromptAndCompositionHint() {
+        val portrait = PersonalAiClient.buildCloudflareImagePayload("golden mosque", AiImageSize.SHORT_9_16)
+        assertEquals(1, portrait.length())
+        assertTrue(portrait.has("prompt"))
+        assertFalse(portrait.has("width"))
+        assertFalse(portrait.has("height"))
+        assertFalse(portrait.has("num_steps"))
+        assertEquals("golden mosque, vertical portrait composition", portrait.getString("prompt"))
+
+        val landscape = PersonalAiClient.buildCloudflareImagePayload("mountain sunrise", AiImageSize.LONG_16_9)
+        assertEquals(1, landscape.length())
+        assertEquals("mountain sunrise, wide landscape composition", landscape.getString("prompt"))
+
+        val square = PersonalAiClient.buildCloudflareImagePayload("minimal logo", AiImageSize.SQUARE_1_1)
+        assertEquals(1, square.length())
+        assertEquals("minimal logo", square.getString("prompt"))
+
+        val alreadyHinted = PersonalAiClient.buildCloudflareImagePayload(
+            "city street, vertical portrait composition",
+            AiImageSize.SHORT_9_16
+        )
+        assertEquals("city street, vertical portrait composition", alreadyHinted.getString("prompt"))
+    }
+
+    @Test
+    fun cropImageToAspectRatio_cropsSquareToPortraitAndLandscape() {
+        val src = Bitmap.createBitmap(1024, 1024, Bitmap.Config.ARGB_8888)
+        val raw = ByteArrayOutputStream().apply {
+            src.compress(Bitmap.CompressFormat.PNG, 100, this)
+        }.toByteArray()
+        src.recycle()
+
+        val portraitBytes = PersonalAiClient.cropImageToAspectRatio(raw, AiImageSize.SHORT_9_16, isPng = true)
+        val portraitOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(portraitBytes, 0, portraitBytes.size, portraitOpts)
+        assertEquals(1024, portraitOpts.outHeight)
+        assertTrue(portraitOpts.outWidth in 575..577)
+
+        val landscapeBytes = PersonalAiClient.cropImageToAspectRatio(raw, AiImageSize.LONG_16_9, isPng = true)
+        val landscapeOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(landscapeBytes, 0, landscapeBytes.size, landscapeOpts)
+        assertEquals(1024, landscapeOpts.outWidth)
+        assertTrue(landscapeOpts.outHeight in 575..577)
+
+        val squareBytes = PersonalAiClient.cropImageToAspectRatio(raw, AiImageSize.SQUARE_1_1, isPng = true)
+        assertEquals(raw.size, squareBytes.size)
     }
 }

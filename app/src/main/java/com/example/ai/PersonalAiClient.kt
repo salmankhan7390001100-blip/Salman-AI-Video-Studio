@@ -1,6 +1,8 @@
 package com.example.ai
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.util.Base64
@@ -15,6 +17,7 @@ import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.UnknownHostException
 import javax.net.ssl.SSLException
+import kotlin.math.abs
 
 sealed interface AiResult<out T> {
     data class Success<T>(val data: T) : AiResult<T>
@@ -400,12 +403,7 @@ object PersonalAiClient {
         }
 
         val endpoint = "$CF_BASE/$cleanId/ai/run/$CLOUDFLARE_IMAGE_MODEL"
-        val payload = JSONObject().apply {
-            put("prompt", englishPrompt)
-            put("width", size.width)
-            put("height", size.height)
-            put("num_steps", 4)
-        }
+        val payload = buildCloudflareImagePayload(englishPrompt, size)
 
         var conn: HttpURLConnection? = null
         try {
@@ -433,9 +431,10 @@ object PersonalAiClient {
                     return@withContext AiResult.Error("Cloudflare returned an empty image. Please try again.")
                 }
                 val isPng = contentType.contains("png") || isPngMagicBytes(rawBytes)
+                val cropped = cropImageToAspectRatio(rawBytes, size, isPng)
                 return@withContext AiResult.Success(
                     GeneratedImagePayload(
-                        bytes = rawBytes,
+                        bytes = cropped,
                         extension = if (isPng) "png" else "jpg",
                         mimeType = if (isPng) "image/png" else "image/jpeg"
                     )
@@ -458,9 +457,10 @@ object PersonalAiClient {
                 return@withContext AiResult.Error("Could not decode the generated image. Please try again.")
             }
             val isPng = isPngMagicBytes(decoded)
+            val cropped = cropImageToAspectRatio(decoded, size, isPng)
             AiResult.Success(
                 GeneratedImagePayload(
-                    bytes = decoded,
+                    bytes = cropped,
                     extension = if (isPng) "png" else "jpg",
                     mimeType = if (isPng) "image/png" else "image/jpeg"
                 )
@@ -483,6 +483,75 @@ object PersonalAiClient {
             }
         }
         return out.toByteArray()
+    }
+
+    internal fun buildCloudflareImagePayload(englishPrompt: String, size: AiImageSize): JSONObject {
+        val trimmed = englishPrompt.trim()
+        val compositionHint = when (size) {
+            AiImageSize.SHORT_9_16 -> "vertical portrait composition"
+            AiImageSize.LONG_16_9 -> "wide landscape composition"
+            AiImageSize.SQUARE_1_1 -> ""
+        }
+        val finalPrompt = if (
+            compositionHint.isNotEmpty() &&
+            !trimmed.contains(compositionHint, ignoreCase = true)
+        ) {
+            if (trimmed.isEmpty()) compositionHint else "$trimmed, $compositionHint"
+        } else {
+            trimmed
+        }
+        // @cf/black-forest-labs/flux-1-schnell only accepts "prompt"
+        return JSONObject().apply {
+            put("prompt", finalPrompt)
+        }
+    }
+
+    internal fun cropImageToAspectRatio(
+        bytes: ByteArray,
+        size: AiImageSize,
+        isPng: Boolean
+    ): ByteArray {
+        val src = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return bytes
+        var cropped: Bitmap? = null
+        return try {
+            val srcW = src.width
+            val srcH = src.height
+            if (srcW <= 0 || srcH <= 0) return bytes
+
+            val targetRatio = size.width.toFloat() / size.height.toFloat()
+            val currentRatio = srcW.toFloat() / srcH.toFloat()
+            if (abs(currentRatio - targetRatio) < 0.01f) {
+                return bytes
+            }
+
+            val cropW: Int
+            val cropH: Int
+            val cropX: Int
+            val cropY: Int
+            if (currentRatio > targetRatio) {
+                cropH = srcH
+                cropW = (srcH * targetRatio).toInt().coerceIn(1, srcW)
+                cropX = (srcW - cropW) / 2
+                cropY = 0
+            } else {
+                cropW = srcW
+                cropH = (srcW / targetRatio).toInt().coerceIn(1, srcH)
+                cropX = 0
+                cropY = (srcH - cropH) / 2
+            }
+
+            cropped = Bitmap.createBitmap(src, cropX, cropY, cropW, cropH)
+            val out = ByteArrayOutputStream()
+            val format = if (isPng) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
+            val quality = if (isPng) 100 else 92
+            val ok = cropped.compress(format, quality, out)
+            if (ok && out.size() > 0) out.toByteArray() else bytes
+        } finally {
+            if (cropped != null && cropped !== src) {
+                cropped.recycle()
+            }
+            src.recycle()
+        }
     }
 
     private fun isPngMagicBytes(bytes: ByteArray): Boolean =
