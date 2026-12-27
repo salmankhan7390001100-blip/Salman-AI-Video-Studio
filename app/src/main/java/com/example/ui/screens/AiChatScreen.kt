@@ -1,0 +1,605 @@
+package com.example.ui.screens
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.AddComment
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.data.AiChatMessage
+import com.example.data.AiChatSession
+import com.example.ui.theme.InterFontFamily
+import com.example.ui.theme.SpaceGroteskFontFamily
+import com.example.ui.theme.StudioAccent
+import com.example.ui.theme.StudioBg
+import com.example.ui.theme.StudioBorder
+import com.example.ui.theme.StudioError
+import com.example.ui.theme.StudioNeon
+import com.example.ui.theme.StudioOnPrimary
+import com.example.ui.theme.StudioPanel
+import com.example.ui.theme.StudioSuccess
+import com.example.ui.theme.StudioSurface
+import com.example.ui.theme.StudioTextMuted
+import com.example.ui.theme.StudioTextPrimary
+import com.example.ui.theme.StudioTextSecondary
+import com.example.ui.theme.UrduArabicFontFamily
+import com.example.utils.containsUrduOrArabic
+import com.example.viewmodel.AiErrorBanner
+import kotlinx.coroutines.delay
+
+private data class QuickChatAction(val label: String, val promptPrefix: String)
+
+private val QUICK_ACTIONS = listOf(
+    QuickChatAction("Script Likho", "Write a 30-second engaging YouTube Short / Reel script about: "),
+    QuickChatAction("Title Banao", "Give me 5 catchy viral video titles for: "),
+    QuickChatAction("Hashtags", "Give me 15 trending hashtags for a video about: "),
+    QuickChatAction("Caption", "Write an engaging social media caption with emojis for: ")
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AiChatScreen(
+    sessions: List<AiChatSession>,
+    activeSessionId: String?,
+    isSending: Boolean,
+    errorBanner: AiErrorBanner?,
+    hasGeminiKey: Boolean,
+    onBack: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onNewChat: () -> Unit,
+    onSelectSession: (String) -> Unit,
+    onDeleteSession: (String) -> Unit,
+    onSendMessage: (String) -> Unit,
+    onDismissError: () -> Unit
+) {
+    BackHandler { onBack() }
+
+    val context = LocalContext.current
+    var inputText by remember { mutableStateOf("") }
+    var showHistorySheet by remember { mutableStateOf(false) }
+    var copiedMessageId by remember { mutableStateOf<String?>(null) }
+
+    val activeSession = remember(sessions, activeSessionId) {
+        sessions.firstOrNull { it.id == activeSessionId } ?: sessions.firstOrNull()
+    }
+    val messages = activeSession?.messages.orEmpty()
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(messages.size, isSending) {
+        if (messages.isNotEmpty() || isSending) {
+            val totalItems = messages.size + if (isSending) 1 else 0
+            listState.animateScrollToItem((totalItems - 1).coerceAtLeast(0))
+        }
+    }
+
+    LaunchedEffect(copiedMessageId) {
+        if (copiedMessageId != null) {
+            delay(1800)
+            copiedMessageId = null
+        }
+    }
+
+    fun copyText(message: AiChatMessage) {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText("AI Reply", message.text))
+        copiedMessageId = message.id
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(StudioBg)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding()
+    ) {
+        // Top Bar
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(StudioPanel)
+                .padding(horizontal = 6.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack, modifier = Modifier.testTag("ai_chat_back_button")) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = StudioTextPrimary)
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "AI Chat",
+                    fontFamily = SpaceGroteskFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp,
+                    color = StudioTextPrimary
+                )
+                Text(
+                    text = "Urdu • Roman Urdu • English",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = StudioNeon,
+                    maxLines = 1
+                )
+            }
+            IconButton(
+                onClick = { showHistorySheet = true },
+                modifier = Modifier.testTag("ai_chat_history_button")
+            ) {
+                Icon(Icons.Rounded.History, contentDescription = "Chat history", tint = StudioTextSecondary)
+            }
+            IconButton(
+                onClick = onNewChat,
+                modifier = Modifier.testTag("ai_chat_new_button")
+            ) {
+                Icon(Icons.Rounded.AddComment, contentDescription = "New chat", tint = StudioNeon)
+            }
+            IconButton(
+                onClick = onOpenSettings,
+                modifier = Modifier.testTag("ai_chat_settings_button")
+            ) {
+                Icon(Icons.Rounded.Settings, contentDescription = "API Settings", tint = StudioTextSecondary)
+            }
+        }
+
+        // Quick action chips
+        LazyRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(StudioPanel)
+                .padding(bottom = 10.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            items(QUICK_ACTIONS) { action ->
+                Surface(
+                    color = StudioSurface,
+                    shape = RoundedCornerShape(20.dp),
+                    border = BorderStroke(1.dp, StudioNeon.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(20.dp))
+                        .clickable {
+                            val current = inputText.trim()
+                            if (current.isNotEmpty() && !isSending) {
+                                onSendMessage("${action.promptPrefix}$current")
+                                inputText = ""
+                            } else {
+                                inputText = action.promptPrefix
+                            }
+                        }
+                        .testTag("quick_chip_${action.label.lowercase().replace(' ', '_')}")
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.padding(horizontal = 14.dp)
+                    ) {
+                        Text(
+                            text = action.label,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = StudioTextPrimary,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+
+        // Key missing hint bar
+        if (!hasGeminiKey && errorBanner == null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(StudioSurface)
+                    .clickable(onClick = onOpenSettings)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Add your Gemini API key in Settings to start chatting.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = StudioNeon,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = onOpenSettings) {
+                    Text("Settings", color = StudioNeon, style = MaterialTheme.typography.labelLarge)
+                }
+            }
+        }
+
+        // Error banner
+        errorBanner?.let { banner ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(StudioError.copy(alpha = 0.14f))
+                    .border(1.dp, StudioError.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = StudioError, modifier = Modifier.size(18.dp))
+                Text(
+                    text = banner.message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = StudioTextPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+                if (banner.isKeyIssue) {
+                    TextButton(onClick = onOpenSettings) {
+                        Text("Settings", color = StudioNeon)
+                    }
+                } else {
+                    TextButton(onClick = onDismissError) {
+                        Text("OK", color = StudioTextSecondary)
+                    }
+                }
+            }
+        }
+
+        // Messages area
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (messages.isEmpty()) {
+                item {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 48.dp, start = 20.dp, end = 20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(56.dp)
+                                .clip(CircleShape)
+                                .background(StudioNeon.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = StudioNeon, modifier = Modifier.size(28.dp))
+                        }
+                        Text(
+                            text = "Ask anything in Urdu, Roman Urdu, or English",
+                            fontFamily = SpaceGroteskFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 18.sp,
+                            color = StudioTextPrimary,
+                            textAlign = TextAlign.Center
+                        )
+                        Text(
+                            text = "Tap Script Likho, Title Banao, Hashtags, or Caption above for quick video ideas.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = StudioTextSecondary,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+            } else {
+                items(messages, key = { it.id }) { msg ->
+                    ChatBubbleItem(
+                        message = msg,
+                        copied = copiedMessageId == msg.id,
+                        onCopy = { copyText(msg) }
+                    )
+                }
+            }
+
+            if (isSending) {
+                item {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(StudioPanel)
+                            .border(1.dp, StudioBorder, RoundedCornerShape(16.dp))
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CircularProgressIndicator(color = StudioNeon, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                        Text("Thinking...", style = MaterialTheme.typography.bodyMedium, color = StudioTextSecondary)
+                    }
+                }
+            }
+        }
+
+        // Bottom input bar
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(StudioPanel)
+                .border(1.dp, StudioBorder)
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedTextField(
+                value = inputText,
+                onValueChange = { inputText = it },
+                placeholder = { Text("Urdu / Roman / English likhein...") },
+                maxLines = 4,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = StudioNeon,
+                    unfocusedBorderColor = StudioBorder,
+                    focusedTextColor = StudioTextPrimary,
+                    unfocusedTextColor = StudioTextPrimary,
+                    focusedContainerColor = StudioSurface,
+                    unfocusedContainerColor = StudioSurface
+                ),
+                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                    fontFamily = if (containsUrduOrArabic(inputText)) UrduArabicFontFamily else InterFontFamily
+                ),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("ai_chat_input")
+            )
+
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (inputText.isNotBlank() && !isSending) StudioNeon else StudioSurface
+                    )
+                    .clickable(enabled = inputText.isNotBlank() && !isSending) {
+                        val toSend = inputText
+                        inputText = ""
+                        onSendMessage(toSend)
+                    }
+                    .testTag("ai_chat_send_button"),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.Send,
+                    contentDescription = "Send message",
+                    tint = if (inputText.isNotBlank() && !isSending) StudioOnPrimary else StudioTextMuted,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+    }
+
+    if (showHistorySheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showHistorySheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = StudioPanel
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Chat History",
+                        fontFamily = SpaceGroteskFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp,
+                        color = StudioTextPrimary
+                    )
+                    TextButton(onClick = {
+                        onNewChat()
+                        showHistorySheet = false
+                    }) {
+                        Text("+ New Chat", color = StudioNeon)
+                    }
+                }
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(300.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(sessions, key = { it.id }) { session ->
+                        val selected = session.id == activeSession?.id
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (selected) StudioNeon.copy(alpha = 0.14f) else StudioSurface)
+                                .border(1.dp, if (selected) StudioNeon else StudioBorder, RoundedCornerShape(12.dp))
+                                .clickable {
+                                    onSelectSession(session.id)
+                                    showHistorySheet = false
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = session.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = StudioTextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${session.messages.size} messages",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = StudioTextMuted
+                                )
+                            }
+                            IconButton(onClick = { onDeleteSession(session.id) }) {
+                                Icon(
+                                    Icons.Rounded.DeleteOutline,
+                                    contentDescription = "Delete chat",
+                                    tint = StudioError.copy(alpha = 0.85f),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatBubbleItem(
+    message: AiChatMessage,
+    copied: Boolean,
+    onCopy: () -> Unit
+) {
+    val isUser = message.role == "user"
+    val isRtl = message.isRtl || containsUrduOrArabic(message.text)
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 320.dp)
+                .clip(
+                    RoundedCornerShape(
+                        topStart = 16.dp,
+                        topEnd = 16.dp,
+                        bottomStart = if (isUser) 16.dp else 4.dp,
+                        bottomEnd = if (isUser) 4.dp else 16.dp
+                    )
+                )
+                .background(if (isUser) StudioAccent.copy(alpha = 0.25f) else StudioPanel)
+                .border(
+                    1.dp,
+                    if (isUser) StudioAccent.copy(alpha = 0.6f) else StudioBorder,
+                    RoundedCornerShape(
+                        topStart = 16.dp,
+                        topEnd = 16.dp,
+                        bottomStart = if (isUser) 16.dp else 4.dp,
+                        bottomEnd = if (isUser) 4.dp else 16.dp
+                    )
+                )
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            CompositionLocalProvider(
+                LocalLayoutDirection provides if (isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
+            ) {
+                Text(
+                    text = message.text,
+                    fontFamily = if (isRtl) UrduArabicFontFamily else InterFontFamily,
+                    fontSize = if (isRtl) 16.sp else 14.sp,
+                    lineHeight = if (isRtl) 26.sp else 20.sp,
+                    color = StudioTextPrimary,
+                    textAlign = if (isRtl) TextAlign.Right else TextAlign.Start,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            if (!isUser) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    Surface(
+                        color = StudioSurface,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onCopy)
+                            .testTag("copy_reply_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                contentDescription = "Copy reply",
+                                tint = if (copied) StudioSuccess else StudioNeon,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = if (copied) "Copied" else "Copy",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (copied) StudioSuccess else StudioTextSecondary
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

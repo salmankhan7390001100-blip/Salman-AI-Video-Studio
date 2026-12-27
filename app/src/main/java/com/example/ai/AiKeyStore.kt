@@ -1,0 +1,118 @@
+package com.example.ai
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+/**
+ * Holds user-entered AI credentials stored locally on this phone only.
+ * Never hardcoded, never uploaded to any backend server, and never logged.
+ */
+data class SavedAiKeys(
+    val geminiApiKey: String = "",
+    val cloudflareAccountId: String = "",
+    val cloudflareApiToken: String = ""
+) {
+    val hasGeminiKey: Boolean get() = geminiApiKey.isNotBlank()
+    val hasCloudflareKeys: Boolean get() = cloudflareAccountId.isNotBlank() && cloudflareApiToken.isNotBlank()
+}
+
+class AiKeyStore(context: Context) {
+
+    private val prefs = context.applicationContext
+        .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun loadKeys(): SavedAiKeys = SavedAiKeys(
+        geminiApiKey = readSecret(KEY_GEMINI),
+        cloudflareAccountId = readSecret(KEY_CF_ACCOUNT_ID),
+        cloudflareApiToken = readSecret(KEY_CF_API_TOKEN)
+    )
+
+    fun saveGeminiKey(apiKey: String): Boolean =
+        writeSecret(KEY_GEMINI, apiKey.trim())
+
+    fun saveCloudflareKeys(accountId: String, apiToken: String): Boolean {
+        val okId = writeSecret(KEY_CF_ACCOUNT_ID, accountId.trim())
+        val okToken = writeSecret(KEY_CF_API_TOKEN, apiToken.trim())
+        return okId && okToken
+    }
+
+    fun clearGeminiKey() {
+        prefs.edit().remove(KEY_GEMINI).apply()
+    }
+
+    fun clearCloudflareKeys() {
+        prefs.edit().remove(KEY_CF_ACCOUNT_ID).remove(KEY_CF_API_TOKEN).apply()
+    }
+
+    private fun writeSecret(prefKey: String, value: String): Boolean {
+        if (value.isEmpty()) {
+            prefs.edit().remove(prefKey).apply()
+            return true
+        }
+        return runCatching {
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+            val iv = cipher.iv
+            val ciphertext = cipher.doFinal(value.toByteArray(Charsets.UTF_8))
+            val combined = ByteArray(1 + iv.size + ciphertext.size)
+            combined[0] = iv.size.toByte()
+            System.arraycopy(iv, 0, combined, 1, iv.size)
+            System.arraycopy(ciphertext, 0, combined, 1 + iv.size, ciphertext.size)
+            val encoded = Base64.encodeToString(combined, Base64.NO_WRAP)
+            prefs.edit().putString(prefKey, encoded).commit()
+        }.getOrDefault(false)
+    }
+
+    private fun readSecret(prefKey: String): String {
+        val encoded = prefs.getString(prefKey, null).orEmpty()
+        if (encoded.isBlank()) return ""
+        return runCatching {
+            val combined = Base64.decode(encoded, Base64.NO_WRAP)
+            if (combined.size < 2) return ""
+            val ivSize = combined[0].toInt() and 0xFF
+            if (ivSize <= 0 || 1 + ivSize >= combined.size) return ""
+            val iv = combined.copyOfRange(1, 1 + ivSize)
+            val ciphertext = combined.copyOfRange(1 + ivSize, combined.size)
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            val spec = GCMParameterSpec(GCM_TAG_BITS, iv)
+            cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), spec)
+            String(cipher.doFinal(ciphertext), Charsets.UTF_8)
+        }.getOrDefault("")
+    }
+
+    private fun getOrCreateKey(): SecretKey {
+        val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+        val existing = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
+        if (existing != null) return existing
+
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+        val spec = KeyGenParameterSpec.Builder(
+            KEY_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build()
+        generator.init(spec)
+        return generator.generateKey()
+    }
+
+    companion object {
+        private const val PREFS_NAME = "salman_ai_secure_prefs"
+        private const val KEY_GEMINI = "enc_gemini_api_key"
+        private const val KEY_CF_ACCOUNT_ID = "enc_cf_account_id"
+        private const val KEY_CF_API_TOKEN = "enc_cf_api_token"
+        private const val ANDROID_KEYSTORE = "AndroidKeyStore"
+        private const val KEY_ALIAS = "salman_ai_keys_aes_v1"
+        private const val TRANSFORMATION = "AES/GCM/NoPadding"
+        private const val GCM_TAG_BITS = 128
+    }
+}

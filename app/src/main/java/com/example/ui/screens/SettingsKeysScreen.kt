@@ -1,0 +1,549 @@
+package com.example.ui.screens
+
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Cloud
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.ai.SavedAiKeys
+import com.example.ui.components.NeonActionButton
+import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.SpaceGroteskFontFamily
+import com.example.ui.theme.StudioAccent
+import com.example.ui.theme.StudioBg
+import com.example.ui.theme.StudioBorder
+import com.example.ui.theme.StudioError
+import com.example.ui.theme.StudioNeon
+import com.example.ui.theme.StudioPanel
+import com.example.ui.theme.StudioSuccess
+import com.example.ui.theme.StudioSurface
+import com.example.ui.theme.StudioTextMuted
+import com.example.ui.theme.StudioTextPrimary
+import com.example.ui.theme.StudioTextSecondary
+import com.example.viewmodel.ConnectionTestState
+
+private const val GOOGLE_AI_STUDIO_URL = "https://aistudio.google.com/apikey"
+private const val CLOUDFLARE_DASHBOARD_URL = "https://dash.cloudflare.com/"
+
+@Composable
+fun SettingsKeysScreen(
+    savedKeys: SavedAiKeys,
+    geminiTestState: ConnectionTestState,
+    cloudflareTestState: ConnectionTestState,
+    onBack: () -> Unit,
+    onSaveGeminiKey: (String) -> Unit,
+    onTestGemini: (String) -> Unit,
+    onSaveCloudflareKeys: (String, String) -> Unit,
+    onTestCloudflare: (String, String) -> Unit
+) {
+    BackHandler { onBack() }
+
+    val context = LocalContext.current
+    var geminiDraft by remember { mutableStateOf(savedKeys.geminiApiKey) }
+    var cfAccountDraft by remember { mutableStateOf(savedKeys.cloudflareAccountId) }
+    var cfTokenDraft by remember { mutableStateOf(savedKeys.cloudflareApiToken) }
+    var showGeminiKey by remember { mutableStateOf(false) }
+    var showCfToken by remember { mutableStateOf(false) }
+
+    LaunchedEffect(savedKeys.geminiApiKey) {
+        if (geminiDraft.isEmpty() && savedKeys.geminiApiKey.isNotEmpty()) {
+            geminiDraft = savedKeys.geminiApiKey
+        }
+    }
+    LaunchedEffect(savedKeys.cloudflareAccountId, savedKeys.cloudflareApiToken) {
+        if (cfAccountDraft.isEmpty() && savedKeys.cloudflareAccountId.isNotEmpty()) {
+            cfAccountDraft = savedKeys.cloudflareAccountId
+        }
+        if (cfTokenDraft.isEmpty() && savedKeys.cloudflareApiToken.isNotEmpty()) {
+            cfTokenDraft = savedKeys.cloudflareApiToken
+        }
+    }
+
+    fun openExternalUrl(url: String) {
+        runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(StudioBg)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding()
+    ) {
+        // Header
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier.testTag("settings_back_button")
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = "Back",
+                    tint = StudioTextPrimary
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "AI Settings",
+                    fontFamily = SpaceGroteskFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 20.sp,
+                    color = StudioTextPrimary
+                )
+                Text(
+                    text = "Personal API Keys (Saved Locally)",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = StudioNeon
+                )
+            }
+        }
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            // Privacy notice
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(StudioSurface)
+                        .border(1.dp, StudioNeon.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        Icons.Rounded.Lock,
+                        contentDescription = null,
+                        tint = StudioNeon,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = "Your keys are encrypted and stored only on this phone. They are never hardcoded or uploaded to any server.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = StudioTextSecondary
+                    )
+                }
+            }
+
+            // Section 1: Gemini API Key
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(StudioPanel)
+                        .border(1.dp, StudioBorder, RoundedCornerShape(18.dp))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(StudioNeon.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = StudioNeon, modifier = Modifier.size(20.dp))
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Gemini API Key",
+                                fontFamily = SpaceGroteskFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp,
+                                color = StudioTextPrimary
+                            )
+                            Text(
+                                text = "For AI Chat, Script & image prompt writing",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = StudioTextSecondary
+                            )
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = geminiDraft,
+                        onValueChange = { geminiDraft = it },
+                        label = { Text("Paste Gemini API Key") },
+                        singleLine = true,
+                        visualTransformation = if (showGeminiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showGeminiKey = !showGeminiKey }) {
+                                Icon(
+                                    imageVector = if (showGeminiKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    contentDescription = if (showGeminiKey) "Hide key" else "Show key",
+                                    tint = StudioTextSecondary
+                                )
+                            }
+                        },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = StudioNeon,
+                            unfocusedBorderColor = StudioBorder,
+                            focusedTextColor = StudioTextPrimary,
+                            unfocusedTextColor = StudioTextPrimary,
+                            focusedLabelColor = StudioNeon,
+                            unfocusedLabelColor = StudioTextMuted
+                        ),
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFontFamily),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("gemini_key_input")
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        NeonActionButton(
+                            text = "Save",
+                            icon = Icons.Rounded.Save,
+                            onClick = { onSaveGeminiKey(geminiDraft) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("save_gemini_key_button")
+                        )
+                        SecondaryActionButton(
+                            text = "Test Connection",
+                            isLoading = geminiTestState is ConnectionTestState.Testing,
+                            onClick = { onTestGemini(geminiDraft) },
+                            modifier = Modifier
+                                .weight(1.2f)
+                                .testTag("test_gemini_button")
+                        )
+                    }
+
+                    ConnectionStatusBanner(state = geminiTestState)
+
+                    GuideLinkButton(
+                        text = "Free Key Kaise Lein (Google AI Studio)",
+                        onClick = { openExternalUrl(GOOGLE_AI_STUDIO_URL) },
+                        modifier = Modifier.testTag("gemini_guide_button")
+                    )
+                }
+            }
+
+            // Section 2: Cloudflare Workers AI
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(StudioPanel)
+                        .border(1.dp, StudioBorder, RoundedCornerShape(18.dp))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(StudioAccent.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.Cloud, contentDescription = null, tint = StudioAccent, modifier = Modifier.size(20.dp))
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Cloudflare Workers AI",
+                                fontFamily = SpaceGroteskFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp,
+                                color = StudioTextPrimary
+                            )
+                            Text(
+                                text = "For AI Image generation (Flux 1 Schnell)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = StudioTextSecondary
+                            )
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = cfAccountDraft,
+                        onValueChange = { cfAccountDraft = it },
+                        label = { Text("Cloudflare Account ID") },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = StudioAccent,
+                            unfocusedBorderColor = StudioBorder,
+                            focusedTextColor = StudioTextPrimary,
+                            unfocusedTextColor = StudioTextPrimary,
+                            focusedLabelColor = StudioAccent,
+                            unfocusedLabelColor = StudioTextMuted
+                        ),
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFontFamily),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("cloudflare_account_input")
+                    )
+
+                    OutlinedTextField(
+                        value = cfTokenDraft,
+                        onValueChange = { cfTokenDraft = it },
+                        label = { Text("Cloudflare API Token") },
+                        singleLine = true,
+                        visualTransformation = if (showCfToken) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showCfToken = !showCfToken }) {
+                                Icon(
+                                    imageVector = if (showCfToken) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    contentDescription = if (showCfToken) "Hide token" else "Show token",
+                                    tint = StudioTextSecondary
+                                )
+                            }
+                        },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = StudioAccent,
+                            unfocusedBorderColor = StudioBorder,
+                            focusedTextColor = StudioTextPrimary,
+                            unfocusedTextColor = StudioTextPrimary,
+                            focusedLabelColor = StudioAccent,
+                            unfocusedLabelColor = StudioTextMuted
+                        ),
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFontFamily),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("cloudflare_token_input")
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        NeonActionButton(
+                            text = "Save",
+                            icon = Icons.Rounded.Save,
+                            onClick = { onSaveCloudflareKeys(cfAccountDraft, cfTokenDraft) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("save_cloudflare_button")
+                        )
+                        SecondaryActionButton(
+                            text = "Test Connection",
+                            isLoading = cloudflareTestState is ConnectionTestState.Testing,
+                            onClick = { onTestCloudflare(cfAccountDraft, cfTokenDraft) },
+                            modifier = Modifier
+                                .weight(1.2f)
+                                .testTag("test_cloudflare_button")
+                        )
+                    }
+
+                    ConnectionStatusBanner(state = cloudflareTestState)
+
+                    GuideLinkButton(
+                        text = "Free Key Kaise Lein (Cloudflare Dashboard)",
+                        onClick = { openExternalUrl(CLOUDFLARE_DASHBOARD_URL) },
+                        modifier = Modifier.testTag("cloudflare_guide_button")
+                    )
+                }
+            }
+
+            item { Spacer(modifier = Modifier.height(16.dp)) }
+        }
+    }
+}
+
+@Composable
+private fun SecondaryActionButton(
+    text: String,
+    isLoading: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = StudioSurface,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, StudioNeon.copy(alpha = 0.5f)),
+        modifier = modifier
+            .height(48.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(enabled = !isLoading, onClick = onClick)
+    ) {
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {
+            if (isLoading) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    CircularProgressIndicator(
+                        color = StudioNeon,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text("Testing...", style = MaterialTheme.typography.labelLarge, color = StudioNeon, maxLines = 1)
+                }
+            } else {
+                Text(text, style = MaterialTheme.typography.labelLarge, color = StudioTextPrimary, maxLines = 1)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConnectionStatusBanner(state: ConnectionTestState) {
+    when (state) {
+        ConnectionTestState.Idle -> Unit
+        ConnectionTestState.Testing -> {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(StudioSurface)
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+            ) {
+                CircularProgressIndicator(color = StudioNeon, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                Text("Checking connection...", style = MaterialTheme.typography.bodySmall, color = StudioTextSecondary)
+            }
+        }
+        ConnectionTestState.Connected -> {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(StudioSuccess.copy(alpha = 0.16f))
+                    .border(1.dp, StudioSuccess.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+            ) {
+                Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = StudioSuccess, modifier = Modifier.size(18.dp))
+                Text(
+                    text = "Connected",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = StudioSuccess
+                )
+            }
+        }
+        is ConnectionTestState.Failed -> {
+            Row(
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(StudioError.copy(alpha = 0.14f))
+                    .border(1.dp, StudioError.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+            ) {
+                Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = StudioError, modifier = Modifier.size(18.dp))
+                Text(
+                    text = state.message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = StudioTextPrimary
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GuideLinkButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = StudioSurface,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, StudioBorder),
+        modifier = modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelLarge,
+                color = StudioNeon,
+                modifier = Modifier.weight(1f)
+            )
+            Icon(
+                Icons.AutoMirrored.Rounded.OpenInNew,
+                contentDescription = "Open website",
+                tint = StudioNeon,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}

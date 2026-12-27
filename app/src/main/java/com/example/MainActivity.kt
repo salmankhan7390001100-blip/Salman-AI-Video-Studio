@@ -26,13 +26,18 @@ import com.example.model.AspectRatioPreset
 import com.example.model.MediaKind
 import com.example.ui.components.AddAudioSheet
 import com.example.ui.components.ExportSheet
+import com.example.ui.screens.AiChatScreen
+import com.example.ui.screens.AiImageScreen
 import com.example.ui.screens.AiStudioScreen
 import com.example.ui.screens.EditorScreen
 import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.SettingsKeysScreen
 import com.example.ui.theme.SalmanStudioTheme
 import com.example.ui.theme.StudioBg
+import com.example.viewmodel.PersonalAiViewModel
 import com.example.viewmodel.StudioScreen
 import com.example.viewmodel.StudioViewModel
+import java.io.File
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -54,7 +59,10 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun SalmanStudioApp(viewModel: StudioViewModel = viewModel()) {
+fun SalmanStudioApp(
+    viewModel: StudioViewModel = viewModel(),
+    personalAiViewModel: PersonalAiViewModel = viewModel()
+) {
     val screen by viewModel.currentScreen.collectAsStateWithLifecycle()
     val projects by viewModel.projects.collectAsStateWithLifecycle()
     val activeProject by viewModel.activeProject.collectAsStateWithLifecycle()
@@ -79,12 +87,44 @@ fun SalmanStudioApp(viewModel: StudioViewModel = viewModel()) {
     val isAudioExtracting by viewModel.isAudioExtracting.collectAsStateWithLifecycle()
     var showAddAudioSheet by remember { mutableStateOf(false) }
 
+    // Personal AI section state (local encrypted keys + chat + image generation)
+    val savedAiKeys by personalAiViewModel.keys.collectAsStateWithLifecycle()
+    val geminiTestState by personalAiViewModel.geminiTestState.collectAsStateWithLifecycle()
+    val cloudflareTestState by personalAiViewModel.cloudflareTestState.collectAsStateWithLifecycle()
+    val settingsNotice by personalAiViewModel.settingsNotice.collectAsStateWithLifecycle()
+    val chatSessions by personalAiViewModel.chatSessions.collectAsStateWithLifecycle()
+    val activeSessionId by personalAiViewModel.activeSessionId.collectAsStateWithLifecycle()
+    val isChatSending by personalAiViewModel.isChatSending.collectAsStateWithLifecycle()
+    val chatError by personalAiViewModel.chatError.collectAsStateWithLifecycle()
+    val selectedImageSize by personalAiViewModel.selectedSize.collectAsStateWithLifecycle()
+    val selectedImageStyle by personalAiViewModel.selectedStyle.collectAsStateWithLifecycle()
+    val isGeneratingImage by personalAiViewModel.isGeneratingImage.collectAsStateWithLifecycle()
+    val imageProgressStep by personalAiViewModel.imageProgressStep.collectAsStateWithLifecycle()
+    val imageError by personalAiViewModel.imageError.collectAsStateWithLifecycle()
+    val activeGeneratedImage by personalAiViewModel.activeImage.collectAsStateWithLifecycle()
+    val imageHistory by personalAiViewModel.imageHistory.collectAsStateWithLifecycle()
+    val aiActionMessage by personalAiViewModel.actionMessage.collectAsStateWithLifecycle()
+
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(statusMessage) {
         statusMessage?.let { msg ->
             snackbarHostState.showSnackbar(msg)
             viewModel.clearStatusMessage()
+        }
+    }
+
+    LaunchedEffect(settingsNotice) {
+        settingsNotice?.let { msg ->
+            snackbarHostState.showSnackbar(msg)
+            personalAiViewModel.clearSettingsNotice()
+        }
+    }
+
+    LaunchedEffect(aiActionMessage) {
+        aiActionMessage?.let { msg ->
+            snackbarHostState.showSnackbar(msg)
+            personalAiViewModel.clearActionMessage()
         }
     }
 
@@ -125,6 +165,9 @@ fun SalmanStudioApp(viewModel: StudioViewModel = viewModel()) {
                             )
                         },
                         onOpenAiTool = { tab -> viewModel.openAiStudio(tab, null) },
+                        onOpenAiChat = viewModel::openAiChat,
+                        onOpenAiImage = viewModel::openAiImage,
+                        onOpenSettings = viewModel::openSettings,
                         onDuplicateProject = viewModel::duplicateProject,
                         onDeleteProject = viewModel::deleteProject
                     )
@@ -213,6 +256,69 @@ fun SalmanStudioApp(viewModel: StudioViewModel = viewModel()) {
                         onApplyScript = viewModel::applyScriptScenes,
                         onRunCaptions = viewModel::runCaptionGenerator,
                         onApplyCaptions = viewModel::applyCaptionCues
+                    )
+                }
+
+                StudioScreen.AI_CHAT -> {
+                    AiChatScreen(
+                        sessions = chatSessions,
+                        activeSessionId = activeSessionId,
+                        isSending = isChatSending,
+                        errorBanner = chatError,
+                        hasGeminiKey = savedAiKeys.hasGeminiKey,
+                        onBack = viewModel::navigateBack,
+                        onOpenSettings = viewModel::openSettings,
+                        onNewChat = personalAiViewModel::newChat,
+                        onSelectSession = personalAiViewModel::selectChatSession,
+                        onDeleteSession = personalAiViewModel::deleteChatSession,
+                        onSendMessage = personalAiViewModel::sendChatMessage,
+                        onDismissError = personalAiViewModel::clearChatError
+                    )
+                }
+
+                StudioScreen.AI_IMAGE -> {
+                    AiImageScreen(
+                        selectedSize = selectedImageSize,
+                        selectedStyle = selectedImageStyle,
+                        isGenerating = isGeneratingImage,
+                        progressStep = imageProgressStep,
+                        errorBanner = imageError,
+                        activeImage = activeGeneratedImage,
+                        history = imageHistory,
+                        hasAllKeys = savedAiKeys.hasGeminiKey && savedAiKeys.hasCloudflareKeys,
+                        onBack = viewModel::navigateBack,
+                        onOpenSettings = viewModel::openSettings,
+                        onSelectSize = personalAiViewModel::selectSize,
+                        onSelectStyle = personalAiViewModel::selectStyle,
+                        onGenerate = personalAiViewModel::generateImage,
+                        onSelectHistoryImage = personalAiViewModel::selectActiveImage,
+                        onSaveToGallery = personalAiViewModel::saveImageToGallery,
+                        onAddToTimeline = { record ->
+                            viewModel.addGeneratedImageToTimeline(
+                                file = File(record.filePath),
+                                name = record.originalPrompt.ifBlank { "AI Image" },
+                                width = record.width,
+                                height = record.height,
+                                mimeType = record.mimeType,
+                                durationSec = 5f
+                            )
+                        },
+                        onShareImage = personalAiViewModel::shareImage,
+                        onDeleteImage = personalAiViewModel::deleteGeneratedImage,
+                        onDismissError = personalAiViewModel::clearImageError
+                    )
+                }
+
+                StudioScreen.SETTINGS -> {
+                    SettingsKeysScreen(
+                        savedKeys = savedAiKeys,
+                        geminiTestState = geminiTestState,
+                        cloudflareTestState = cloudflareTestState,
+                        onBack = viewModel::navigateBack,
+                        onSaveGeminiKey = personalAiViewModel::saveGeminiKey,
+                        onTestGemini = personalAiViewModel::testGeminiConnection,
+                        onSaveCloudflareKeys = personalAiViewModel::saveCloudflareKeys,
+                        onTestCloudflare = personalAiViewModel::testCloudflareConnection
                     )
                 }
             }

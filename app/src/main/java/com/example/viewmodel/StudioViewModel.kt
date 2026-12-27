@@ -64,7 +64,7 @@ import java.util.UUID
 private const val TAG = "StudioViewModel"
 private const val MAX_HISTORY = 30
 
-enum class StudioScreen { HOME, EDITOR, AI_STUDIO }
+enum class StudioScreen { HOME, EDITOR, AI_STUDIO, AI_CHAT, AI_IMAGE, SETTINGS }
 enum class EditorToolTab(val label: String) {
     MEDIA("Media"),
     EDIT("Edit"),
@@ -219,9 +219,36 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _currentScreen.value = StudioScreen.AI_STUDIO
     }
 
+    private var screenBeforeSettings: StudioScreen = StudioScreen.HOME
+
+    fun openAiChat() {
+        pausePlayback()
+        _currentScreen.value = StudioScreen.AI_CHAT
+    }
+
+    fun openAiImage() {
+        pausePlayback()
+        _currentScreen.value = StudioScreen.AI_IMAGE
+    }
+
+    fun openSettings() {
+        pausePlayback()
+        val cur = _currentScreen.value
+        if (cur != StudioScreen.SETTINGS) {
+            screenBeforeSettings = cur
+        }
+        _currentScreen.value = StudioScreen.SETTINGS
+    }
+
     fun navigateBack() {
         pausePlayback()
         when (_currentScreen.value) {
+            StudioScreen.SETTINGS -> {
+                _currentScreen.value = screenBeforeSettings
+            }
+            StudioScreen.AI_CHAT, StudioScreen.AI_IMAGE -> {
+                _currentScreen.value = StudioScreen.HOME
+            }
             StudioScreen.AI_STUDIO -> {
                 _currentScreen.value = if (_activeProject.value != null) StudioScreen.EDITOR else StudioScreen.HOME
             }
@@ -551,6 +578,86 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 if (importedAssets.size == 1) "Imported ${importedAssets.first().name}$suffix"
                 else "Imported ${importedAssets.size} clips in order$suffix"
             )
+        }
+    }
+
+    fun addGeneratedImageToTimeline(
+        file: File,
+        name: String,
+        width: Int,
+        height: Int,
+        mimeType: String,
+        durationSec: Float = 5f
+    ) {
+        viewModelScope.launch {
+            if (!file.exists()) {
+                postStatus("Generated image file not found")
+                return@launch
+            }
+            val asset = withContext(Dispatchers.IO) {
+                runCatching {
+                    val assetId = UUID.randomUUID().toString()
+                    val ext = if (mimeType.contains("png")) "png" else "jpg"
+                    val mediaDir = File(getApplication<Application>().filesDir, "media").apply { mkdirs() }
+                    val destFile = File(mediaDir, "ai_clip_${assetId}.$ext")
+                    file.inputStream().buffered().use { src ->
+                        destFile.outputStream().buffered().use { dst -> src.copyTo(dst) }
+                    }
+                    MediaAsset(
+                        id = assetId,
+                        name = name.take(28).ifBlank { "AI Image" },
+                        kind = MediaKind.IMAGE,
+                        uriString = Uri.fromFile(destFile).toString(),
+                        mimeType = mimeType,
+                        sizeBytes = destFile.length(),
+                        durationSec = durationSec,
+                        width = width.coerceAtLeast(256),
+                        height = height.coerceAtLeast(256)
+                    )
+                }.getOrNull()
+            }
+            if (asset == null) {
+                postStatus("Could not add image to timeline")
+                return@launch
+            }
+
+            val current = _activeProject.value
+            val autoAspect = detectAspectRatio(asset.width, asset.height)
+            if (current == null) {
+                val tracks = defaultTracks()
+                val clips = compactMagneticTrack(buildSequentialClips(tracks, emptyList(), listOf(asset)))
+                val created = VideoProject(
+                    name = asset.name.take(24).ifBlank { "AI Studio Edit" },
+                    settings = ProjectSettings(aspectRatio = autoAspect),
+                    mediaAssets = listOf(asset),
+                    tracks = tracks,
+                    clips = clips
+                )
+                repository.saveProject(created)
+                openProject(created)
+                _selectedClipId.value = clips.firstOrNull()?.id
+                _playheadSec.value = 0f
+            } else {
+                val hasExistingVideo = current.clips.any { it.kind == TrackKind.VIDEO }
+                val newClips = buildSequentialClips(current.tracks, current.clips, listOf(asset))
+                mutateProject { proj ->
+                    val nextSettings = if (!hasExistingVideo) {
+                        proj.settings.copy(aspectRatio = autoAspect)
+                    } else proj.settings
+                    proj.copy(
+                        settings = nextSettings,
+                        mediaAssets = proj.mediaAssets + asset,
+                        clips = proj.clips + newClips
+                    )
+                }
+                val placed = _activeProject.value?.clips?.firstOrNull { it.id == newClips.firstOrNull()?.id }
+                if (placed != null) {
+                    _selectedClipId.value = placed.id
+                    seekTo(placed.startTime)
+                }
+                _currentScreen.value = StudioScreen.EDITOR
+            }
+            postStatus("Added 5s AI image to timeline")
         }
     }
 

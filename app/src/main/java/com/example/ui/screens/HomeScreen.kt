@@ -32,6 +32,9 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -92,6 +95,9 @@ fun HomeScreen(
     onLoadDemo: () -> Unit,
     onImportQuickMedia: () -> Unit,
     onOpenAiTool: (AiToolTab) -> Unit,
+    onOpenAiChat: () -> Unit,
+    onOpenAiImage: () -> Unit,
+    onOpenSettings: () -> Unit,
     onDuplicateProject: (VideoProject) -> Unit,
     onDeleteProject: (String) -> Unit
 ) {
@@ -131,19 +137,31 @@ fun HomeScreen(
                         )
                     }
                 }
-                Surface(
-                    color = StudioSurface,
-                    shape = RoundedCornerShape(10.dp),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, StudioBorder),
-                    modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable { onOpenAiTool(AiToolTab.AUTO_EDIT) }
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    IconButton(
+                        onClick = onOpenSettings,
+                        modifier = Modifier.testTag("settings_button")
                     ) {
-                        Icon(Icons.Rounded.AutoAwesome, contentDescription = "AI Studio", tint = StudioNeon, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text("AI Hub", style = MaterialTheme.typography.labelLarge, color = StudioTextPrimary)
+                        Icon(
+                            imageVector = Icons.Rounded.Settings,
+                            contentDescription = "AI API Settings",
+                            tint = StudioTextSecondary
+                        )
+                    }
+                    Surface(
+                        color = StudioSurface,
+                        shape = RoundedCornerShape(10.dp),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, StudioBorder),
+                        modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable { onOpenAiTool(AiToolTab.AUTO_EDIT) }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.AutoAwesome, contentDescription = "AI Studio", tint = StudioNeon, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text("AI Hub", style = MaterialTheme.typography.labelLarge, color = StudioTextPrimary)
+                        }
                     }
                 }
             }
@@ -240,6 +258,33 @@ fun HomeScreen(
                     Text("AI Video Tools", style = MaterialTheme.typography.titleLarge, color = StudioTextPrimary)
                 }
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    item {
+                        AiToolCard(
+                            title = "AI Chat",
+                            subtitle = "Urdu, Roman & English scripts",
+                            icon = Icons.Rounded.ChatBubbleOutline,
+                            accent = StudioNeon,
+                            onClick = onOpenAiChat
+                        )
+                    }
+                    item {
+                        AiToolCard(
+                            title = "AI Image",
+                            subtitle = "Flux 1 Schnell + Gemini",
+                            icon = Icons.Rounded.Image,
+                            accent = StudioAccent,
+                            onClick = onOpenAiImage
+                        )
+                    }
+                    item {
+                        AiToolCard(
+                            title = "API Keys",
+                            subtitle = "Gemini & Cloudflare setup",
+                            icon = Icons.Rounded.Settings,
+                            accent = TrackAudioColor,
+                            onClick = onOpenSettings
+                        )
+                    }
                     item {
                         AiToolCard(
                             title = "AI Auto Edit",
