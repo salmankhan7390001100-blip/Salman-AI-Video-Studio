@@ -43,7 +43,13 @@ class PersonalAiUnitTest {
     @Test
     fun modelConstants_matchRequiredModels() {
         assertEquals(
-            listOf("gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest"),
+            listOf(
+                "gemini-2.5-flash-lite",
+                "gemini-2.0-flash-lite",
+                "gemini-2.5-flash",
+                "gemini-2.0-flash",
+                "gemini-flash-latest"
+            ),
             PersonalAiClient.GEMINI_CHAT_MODELS
         )
         assertEquals(
@@ -57,11 +63,23 @@ class PersonalAiUnitTest {
 
     @Test
     fun orderedModels_movesPreferredFirstWithoutDroppingFallbacks() {
-        val defaults = listOf("gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest")
+        val defaults = listOf(
+            "gemini-2.5-flash-lite",
+            "gemini-2.0-flash-lite",
+            "gemini-2.5-flash",
+            "gemini-2.0-flash",
+            "gemini-flash-latest"
+        )
         assertEquals(defaults, PersonalAiClient.orderedModels(defaults, null))
         assertEquals(
-            listOf("gemini-2.0-flash", "gemini-2.5-flash", "gemini-flash-latest"),
-            PersonalAiClient.orderedModels(defaults, "gemini-2.0-flash")
+            listOf(
+                "gemini-2.0-flash-lite",
+                "gemini-2.5-flash-lite",
+                "gemini-2.5-flash",
+                "gemini-2.0-flash",
+                "gemini-flash-latest"
+            ),
+            PersonalAiClient.orderedModels(defaults, "gemini-2.0-flash-lite")
         )
         assertEquals(defaults, PersonalAiClient.orderedModels(defaults, "unknown-model"))
     }
@@ -72,6 +90,33 @@ class PersonalAiUnitTest {
         assertTrue(PersonalAiClient.isModelUnavailableError(400, """{"error":{"message":"Model not found"}}"""))
         assertFalse(PersonalAiClient.isModelUnavailableError(401, """{"error":{"message":"Unauthorized"}}"""))
         assertFalse(PersonalAiClient.isModelUnavailableError(429, """{"error":{"message":"Quota exceeded"}}"""))
+    }
+
+    @Test
+    fun shouldRetryWithNextModel_retriesTransientAndModelErrorsOnly() {
+        assertTrue(PersonalAiClient.shouldRetryWithNextModel(404, ""))
+        assertTrue(PersonalAiClient.shouldRetryWithNextModel(408, ""))
+        assertTrue(PersonalAiClient.shouldRetryWithNextModel(429, """{"error":{"message":"Quota exceeded"}}"""))
+        assertTrue(PersonalAiClient.shouldRetryWithNextModel(500, """{"error":{"message":"Internal error"}}"""))
+        assertTrue(PersonalAiClient.shouldRetryWithNextModel(502, ""))
+        assertTrue(PersonalAiClient.shouldRetryWithNextModel(503, """{"error":{"message":"High demand"}}"""))
+        assertTrue(PersonalAiClient.shouldRetryWithNextModel(504, ""))
+        assertTrue(PersonalAiClient.shouldRetryWithNextModel(400, """{"error":{"message":"Model not found"}}"""))
+
+        assertFalse(PersonalAiClient.shouldRetryWithNextModel(401, """{"error":{"message":"Unauthorized"}}"""))
+        assertFalse(PersonalAiClient.shouldRetryWithNextModel(403, """{"error":{"message":"Forbidden"}}"""))
+        assertFalse(
+            PersonalAiClient.shouldRetryWithNextModel(
+                400,
+                """{"error":{"message":"API key not valid. Please pass a valid API key."}}"""
+            )
+        )
+        assertFalse(
+            PersonalAiClient.shouldRetryWithNextModel(
+                400,
+                """{"error":{"message":"Blocked due to safety"}}"""
+            )
+        )
     }
 
     @Test

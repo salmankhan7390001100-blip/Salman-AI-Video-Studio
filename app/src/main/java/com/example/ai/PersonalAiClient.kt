@@ -7,6 +7,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -61,6 +62,8 @@ enum class AiImageStyle(
 object PersonalAiClient {
 
     val GEMINI_CHAT_MODELS = listOf(
+        "gemini-2.5-flash-lite",
+        "gemini-2.0-flash-lite",
         "gemini-2.5-flash",
         "gemini-2.0-flash",
         "gemini-flash-latest"
@@ -143,6 +146,25 @@ object PersonalAiClient {
             )
     }
 
+    internal fun shouldRetryWithNextModel(statusCode: Int, body: String): Boolean {
+        if (statusCode == 401 || statusCode == 403) return false
+        val lower = body.lowercase()
+        if (statusCode == 400 && (
+                lower.contains("api_key_invalid") ||
+                    lower.contains("api key not valid") ||
+                    lower.contains("invalid api key") ||
+                    lower.contains("safety")
+                )
+        ) {
+            return false
+        }
+        return statusCode == 404 ||
+            statusCode == 408 ||
+            statusCode == 429 ||
+            statusCode in 500..599 ||
+            isModelUnavailableError(statusCode, body)
+    }
+
     enum class ChatIntent {
         IMAGE_EDIT,
         IMAGE_GENERATE,
@@ -213,18 +235,21 @@ object PersonalAiClient {
         }
     }
 
-    private const val CONNECT_TIMEOUT_MS = 15_000
-    private const val READ_TIMEOUT_GEMINI_MS = 45_000
-    private const val READ_TIMEOUT_IMAGE_MS = 90_000
+    private const val CONNECT_TIMEOUT_MS = 12_000
+    private const val READ_TIMEOUT_GEMINI_MS = 22_000
+    private const val READ_TIMEOUT_IMAGE_MS = 60_000
+    private const val RETRY_PASS_DELAY_MS = 2_000L
+    private const val MAX_FALLBACK_PASSES = 2
 
     private val ACCOUNT_ID_REGEX = Regex("^[a-fA-F0-9]{16,64}$")
 
     private const val CHAT_SYSTEM_INSTRUCTION =
-        "You are Salman AI Assistant inside a mobile video editing app for content creators. " +
+        "You are Salman AI Assistant, a helpful general-purpose AI assistant inside a mobile video editing app. " +
+            "Answer ANY question accurately and clearly, whether general knowledge, daily life, tech, study, or video creation. " +
             "You fluently understand and reply in Urdu script, Roman Urdu, and English. " +
             "Match the user's language naturally: if they write in Urdu script, reply in clean Urdu script; " +
             "if they write in Roman Urdu, reply in clear Roman Urdu; if in English, reply in English. " +
-            "Give practical, ready-to-use scripts, titles, hashtags, captions, and video ideas."
+            "When asked for creator content, give practical, ready-to-use scripts, titles, hashtags, captions, and video ideas."
 
     private const val IMAGE_PROMPT_SYSTEM_INSTRUCTION =
         "You convert a user's image idea (which may be in Urdu script, Roman Urdu, or English) into ONE detailed, " +
@@ -444,7 +469,7 @@ object PersonalAiClient {
         executeGeminiChatWithFallback(context, trimmedKey, payload)
     }
 
-    private fun executeGeminiChatWithFallback(
+    private suspend fun executeGeminiChatWithFallback(
         context: Context,
         apiKey: String,
         payload: JSONObject,
@@ -452,25 +477,37 @@ object PersonalAiClient {
     ): AiResult<String> {
         ensurePrefsLoaded(context)
         val candidates = orderedModels(GEMINI_CHAT_MODELS, lastWorkingChatModel)
+        val triedModels = linkedSetOf<String>()
         var lastError: AiResult.Error? = null
 
-        for (model in candidates) {
-            val endpoint = "$GEMINI_API_BASE/$model:generateContent"
-            val attempt = executeGeminiSingleTextRequest(apiKey, payload, endpoint, model, readTimeoutMs)
-            when (attempt) {
-                is GeminiAttempt.Success -> {
-                    rememberWorkingChatModel(context, model)
-                    return AiResult.Success(attempt.value)
-                }
-                is GeminiAttempt.Failure -> {
-                    lastError = attempt.error
-                    if (!attempt.shouldTryNextModel) {
-                        return attempt.error
+        for (pass in 1..MAX_FALLBACK_PASSES) {
+            for (model in candidates) {
+                triedModels.add(model)
+                val endpoint = "$GEMINI_API_BASE/$model:generateContent"
+                val attempt = executeGeminiSingleTextRequest(apiKey, payload, endpoint, model, readTimeoutMs)
+                when (attempt) {
+                    is GeminiAttempt.Success -> {
+                        rememberWorkingChatModel(context, model)
+                        return AiResult.Success(attempt.value)
+                    }
+                    is GeminiAttempt.Failure -> {
+                        lastError = attempt.error
+                        if (!attempt.shouldTryNextModel) {
+                            return attempt.error
+                        }
                     }
                 }
             }
+            if (pass < MAX_FALLBACK_PASSES) {
+                delay(RETRY_PASS_DELAY_MS)
+            }
         }
-        return lastError ?: AiResult.Error("Gemini request failed on all available models.")
+        val modelsTried = triedModels.joinToString(", ")
+        val baseMsg = lastError?.message ?: "Gemini request failed on all available models."
+        return AiResult.Error(
+            message = if (modelsTried.isNotEmpty()) "$baseMsg (Tried: $modelsTried)" else baseMsg,
+            isKeyIssue = lastError?.isKeyIssue ?: false
+        )
     }
 
     private sealed interface GeminiAttempt<out T> {
@@ -503,10 +540,15 @@ object PersonalAiClient {
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
             if (code !in 200..299) {
-                val shouldFallback = isModelUnavailableError(code, body)
+                val shouldFallback = shouldRetryWithNextModel(code, body)
                 val detail = extractErrorMessage(body)?.take(180)
                 val err = if (shouldFallback) {
-                    AiResult.Error("Gemini ($modelName, $code): ${detail ?: "Model not available"}")
+                    val mapped = mapHttpError("Gemini", code, body)
+                    if (isModelUnavailableError(code, body)) {
+                        AiResult.Error("Gemini ($modelName, $code): ${detail ?: "Model not available"}")
+                    } else {
+                        AiResult.Error(mapped.message, mapped.isKeyIssue)
+                    }
                 } else {
                     mapHttpError("Gemini", code, body)
                 }
@@ -516,13 +558,14 @@ object PersonalAiClient {
             if (text.isNullOrBlank()) {
                 GeminiAttempt.Failure(
                     AiResult.Error("Gemini ($modelName) returned an empty reply. Please try rephrasing."),
-                    shouldTryNextModel = false
+                    shouldTryNextModel = true
                 )
             } else {
                 GeminiAttempt.Success(text.trim())
             }
         } catch (t: Throwable) {
-            GeminiAttempt.Failure(mapNetworkException("Gemini", t), shouldTryNextModel = false)
+            val shouldFallback = t !is UnknownHostException && t !is ConnectException && t !is SSLException
+            GeminiAttempt.Failure(mapNetworkException("Gemini", t), shouldTryNextModel = shouldFallback)
         } finally {
             conn?.disconnect()
         }
@@ -702,7 +745,7 @@ object PersonalAiClient {
         executeGeminiImageWithFallback(context, trimmedKey, payload, cropToSize = null)
     }
 
-    private fun executeGeminiImageWithFallback(
+    private suspend fun executeGeminiImageWithFallback(
         context: Context,
         apiKey: String,
         payload: JSONObject,
@@ -710,25 +753,37 @@ object PersonalAiClient {
     ): AiResult<GeneratedImagePayload> {
         ensurePrefsLoaded(context)
         val candidates = orderedModels(GEMINI_IMAGE_EDIT_MODELS, lastWorkingImageModel)
+        val triedModels = linkedSetOf<String>()
         var lastError: AiResult.Error? = null
 
-        for (model in candidates) {
-            val endpoint = "$GEMINI_API_BASE/$model:generateContent"
-            val attempt = executeGeminiSingleImageRequest(apiKey, payload, endpoint, model, cropToSize)
-            when (attempt) {
-                is GeminiAttempt.Success -> {
-                    rememberWorkingImageModel(context, model)
-                    return AiResult.Success(attempt.value)
-                }
-                is GeminiAttempt.Failure -> {
-                    lastError = attempt.error
-                    if (!attempt.shouldTryNextModel) {
-                        return attempt.error
+        for (pass in 1..MAX_FALLBACK_PASSES) {
+            for (model in candidates) {
+                triedModels.add(model)
+                val endpoint = "$GEMINI_API_BASE/$model:generateContent"
+                val attempt = executeGeminiSingleImageRequest(apiKey, payload, endpoint, model, cropToSize)
+                when (attempt) {
+                    is GeminiAttempt.Success -> {
+                        rememberWorkingImageModel(context, model)
+                        return AiResult.Success(attempt.value)
+                    }
+                    is GeminiAttempt.Failure -> {
+                        lastError = attempt.error
+                        if (!attempt.shouldTryNextModel) {
+                            return attempt.error
+                        }
                     }
                 }
             }
+            if (pass < MAX_FALLBACK_PASSES) {
+                delay(RETRY_PASS_DELAY_MS)
+            }
         }
-        return lastError ?: AiResult.Error("Image generation failed on all available Gemini models.")
+        val modelsTried = triedModels.joinToString(", ")
+        val baseMsg = lastError?.message ?: "Image generation failed on all available Gemini models."
+        return AiResult.Error(
+            message = if (modelsTried.isNotEmpty()) "$baseMsg (Tried: $modelsTried)" else baseMsg,
+            isKeyIssue = lastError?.isKeyIssue ?: false
+        )
     }
 
     private fun executeGeminiSingleImageRequest(
@@ -755,10 +810,15 @@ object PersonalAiClient {
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
             if (code !in 200..299) {
-                val shouldFallback = isModelUnavailableError(code, body)
+                val shouldFallback = shouldRetryWithNextModel(code, body)
                 val detail = extractErrorMessage(body)?.take(180)
                 val err = if (shouldFallback) {
-                    AiResult.Error("Gemini ($modelName, $code): ${detail ?: "Model not available"}")
+                    val mapped = mapHttpError("Gemini", code, body)
+                    if (isModelUnavailableError(code, body)) {
+                        AiResult.Error("Gemini ($modelName, $code): ${detail ?: "Model not available"}")
+                    } else {
+                        AiResult.Error(mapped.message, mapped.isKeyIssue)
+                    }
                 } else {
                     mapHttpError("Gemini", code, body)
                 }
@@ -773,14 +833,14 @@ object PersonalAiClient {
                 } else {
                     "Gemini ($modelName) did not return an image. Try describing your request differently."
                 }
-                return GeminiAttempt.Failure(AiResult.Error(msg), shouldTryNextModel = false)
+                return GeminiAttempt.Failure(AiResult.Error(msg), shouldTryNextModel = true)
             }
 
             val decoded = runCatching { Base64.decode(parsed.second, Base64.DEFAULT) }.getOrNull()
             if (decoded == null || decoded.isEmpty()) {
                 return GeminiAttempt.Failure(
                     AiResult.Error("Could not decode the image returned by $modelName."),
-                    shouldTryNextModel = false
+                    shouldTryNextModel = true
                 )
             }
             val isPng = parsed.first.contains("png", ignoreCase = true) || isPngMagicBytes(decoded)
@@ -797,7 +857,8 @@ object PersonalAiClient {
                 )
             )
         } catch (t: Throwable) {
-            GeminiAttempt.Failure(mapNetworkException("Gemini", t), shouldTryNextModel = false)
+            val shouldFallback = t !is UnknownHostException && t !is ConnectException && t !is SSLException
+            GeminiAttempt.Failure(mapNetworkException("Gemini", t), shouldTryNextModel = shouldFallback)
         } finally {
             conn?.disconnect()
         }
