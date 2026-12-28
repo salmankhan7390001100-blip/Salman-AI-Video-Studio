@@ -44,6 +44,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Settings
@@ -130,6 +131,7 @@ fun AiChatScreen(
     onSelectSession: (String) -> Unit,
     onDeleteSession: (String) -> Unit,
     onSendMessage: (String) -> Unit,
+    onSaveImage: (String) -> Unit = {},
     onDismissError: () -> Unit
 ) {
     BackHandler { onBack() }
@@ -375,7 +377,8 @@ fun AiChatScreen(
                     ChatBubbleItem(
                         message = msg,
                         copied = copiedMessageId == msg.id,
-                        onCopy = { copyText(msg) }
+                        onCopy = { copyText(msg) },
+                        onSaveImage = onSaveImage
                     )
                 }
             }
@@ -625,7 +628,8 @@ fun AiChatScreen(
 private fun ChatBubbleItem(
     message: AiChatMessage,
     copied: Boolean,
-    onCopy: () -> Unit
+    onCopy: () -> Unit,
+    onSaveImage: (String) -> Unit
 ) {
     val isUser = message.role == "user"
     val isRtl = message.isRtl || containsUrduOrArabic(message.text)
@@ -659,19 +663,18 @@ private fun ChatBubbleItem(
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            if (!message.imagePath.isNullOrBlank()) {
-                val imgFile = File(message.imagePath)
-                if (imgFile.exists()) {
-                    AsyncImage(
-                        model = imgFile,
-                        contentDescription = "Attached image",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(180.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                    )
-                }
+            val imagePath = message.imagePath
+            val hasExistingImage = !imagePath.isNullOrBlank() && File(imagePath).exists()
+            if (hasExistingImage) {
+                AsyncImage(
+                    model = File(imagePath!!),
+                    contentDescription = if (isUser) "Attached image" else "AI generated image",
+                    contentScale = if (isUser) ContentScale.Crop else ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(if (isUser) 180.dp else 260.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                )
             }
             CompositionLocalProvider(
                 LocalLayoutDirection provides if (isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
@@ -690,8 +693,37 @@ private fun ChatBubbleItem(
             if (!isUser) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
                 ) {
+                    if (hasExistingImage) {
+                        Surface(
+                            color = StudioSurface,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { onSaveImage(imagePath!!) }
+                                .testTag("save_chat_image_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Download,
+                                    contentDescription = "Save image to gallery",
+                                    tint = StudioNeon,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Save",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = StudioTextPrimary
+                                )
+                            }
+                        }
+                    }
                     Surface(
                         color = StudioSurface,
                         shape = RoundedCornerShape(8.dp),

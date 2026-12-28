@@ -315,46 +315,119 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
             )
         }
 
+        val intent = PersonalAiClient.classifyChatIntent(text, hasImage = !attachedPath.isNullOrBlank())
+
         viewModelScope.launch {
             _isChatSending.value = true
-            val result = if (!attachedPath.isNullOrBlank()) {
-                val imageBytes = withContext(Dispatchers.IO) {
-                    runCatching { File(attachedPath).readBytes() }.getOrDefault(ByteArray(0))
-                }
-                PersonalAiClient.sendGeminiChatWithImage(
-                    context = getApplication(),
-                    apiKey = key,
-                    history = historyTurns,
-                    userMessage = displayText,
-                    imageBytes = imageBytes,
-                    imageMimeType = "image/jpeg"
-                )
-            } else {
-                PersonalAiClient.sendGeminiChat(
-                    context = getApplication(),
-                    apiKey = key,
-                    history = historyTurns,
-                    userMessage = text
-                )
-            }
-            _isChatSending.value = false
-            when (result) {
-                is AiResult.Success -> {
-                    val reply = AiChatMessage(
-                        role = "model",
-                        text = result.data,
-                        isRtl = containsUrduOrArabic(result.data)
+            when (intent) {
+                PersonalAiClient.ChatIntent.IMAGE_EDIT,
+                PersonalAiClient.ChatIntent.IMAGE_GENERATE -> {
+                    val imageBytes = if (!attachedPath.isNullOrBlank()) {
+                        withContext(Dispatchers.IO) {
+                            runCatching { File(attachedPath).readBytes() }.getOrNull()
+                        }
+                    } else null
+                    val imgResult = PersonalAiClient.generateOrEditImageInChat(
+                        context = getApplication(),
+                        apiKey = key,
+                        userPrompt = displayText,
+                        imageBytes = imageBytes,
+                        imageMimeType = "image/jpeg"
                     )
-                    updateSession(sessionId) { s ->
-                        s.copy(
-                            messages = s.messages + reply,
-                            updatedAt = System.currentTimeMillis()
-                        )
+                    _isChatSending.value = false
+                    when (imgResult) {
+                        is AiResult.Success -> {
+                            val payload = imgResult.data
+                            val imgId = UUID.randomUUID().toString()
+                            val savedFile = withContext(Dispatchers.IO) {
+                                historyStore.saveImageFile(imgId, payload.bytes, payload.extension)
+                            }
+                            val replyText = if (intent == PersonalAiClient.ChatIntent.IMAGE_EDIT) {
+                                "Here is your edited image."
+                            } else {
+                                "Here is your generated image."
+                            }
+                            val reply = AiChatMessage(
+                                role = "model",
+                                text = replyText,
+                                isRtl = false,
+                                imagePath = savedFile.absolutePath
+                            )
+                            updateSession(sessionId) { s ->
+                                s.copy(
+                                    messages = s.messages + reply,
+                                    updatedAt = System.currentTimeMillis()
+                                )
+                            }
+                        }
+                        is AiResult.Error -> {
+                            _chatError.value = AiErrorBanner(imgResult.message, imgResult.isKeyIssue)
+                        }
                     }
                 }
-                is AiResult.Error -> {
-                    _chatError.value = AiErrorBanner(result.message, result.isKeyIssue)
+                PersonalAiClient.ChatIntent.TEXT_CHAT -> {
+                    val result = if (!attachedPath.isNullOrBlank()) {
+                        val imageBytes = withContext(Dispatchers.IO) {
+                            runCatching { File(attachedPath).readBytes() }.getOrDefault(ByteArray(0))
+                        }
+                        PersonalAiClient.sendGeminiChatWithImage(
+                            context = getApplication(),
+                            apiKey = key,
+                            history = historyTurns,
+                            userMessage = displayText,
+                            imageBytes = imageBytes,
+                            imageMimeType = "image/jpeg"
+                        )
+                    } else {
+                        PersonalAiClient.sendGeminiChat(
+                            context = getApplication(),
+                            apiKey = key,
+                            history = historyTurns,
+                            userMessage = text
+                        )
+                    }
+                    _isChatSending.value = false
+                    when (result) {
+                        is AiResult.Success -> {
+                            val reply = AiChatMessage(
+                                role = "model",
+                                text = result.data,
+                                isRtl = containsUrduOrArabic(result.data)
+                            )
+                            updateSession(sessionId) { s ->
+                                s.copy(
+                                    messages = s.messages + reply,
+                                    updatedAt = System.currentTimeMillis()
+                                )
+                            }
+                        }
+                        is AiResult.Error -> {
+                            _chatError.value = AiErrorBanner(result.message, result.isKeyIssue)
+                        }
+                    }
                 }
+            }
+        }
+    }
+
+    fun saveChatImageToGallery(imagePath: String) {
+        viewModelScope.launch {
+            val file = File(imagePath)
+            if (!file.exists()) {
+                _actionMessage.value = "Image file no longer exists"
+                return@launch
+            }
+            val isPng = file.extension.equals("png", ignoreCase = true)
+            val mimeType = if (isPng) "image/png" else "image/jpeg"
+            val ext = if (isPng) "png" else "jpg"
+            val displayName = "SalmanAI_Chat_${System.currentTimeMillis() % 1000000}.$ext"
+            val savedUri = withContext(Dispatchers.IO) {
+                VideoExporter.saveToGalleryWithUri(getApplication(), file, mimeType, displayName)
+            }
+            _actionMessage.value = if (savedUri != null) {
+                "Saved to Gallery (Pictures/SalmanAI)"
+            } else {
+                "Could not save image to Gallery"
             }
         }
     }

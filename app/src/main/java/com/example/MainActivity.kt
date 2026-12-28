@@ -280,6 +280,7 @@ fun SalmanStudioApp(
                         onSelectSession = personalAiViewModel::selectChatSession,
                         onDeleteSession = personalAiViewModel::deleteChatSession,
                         onSendMessage = personalAiViewModel::sendChatMessage,
+                        onSaveImage = personalAiViewModel::saveChatImageToGallery,
                         onDismissError = personalAiViewModel::clearChatError
                     )
                 }

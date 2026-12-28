@@ -42,10 +42,69 @@ class PersonalAiUnitTest {
 
     @Test
     fun modelConstants_matchRequiredModels() {
-        assertEquals("gemini-3.5-flash-lite", PersonalAiClient.GEMINI_MODEL)
+        assertEquals(
+            listOf("gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest"),
+            PersonalAiClient.GEMINI_CHAT_MODELS
+        )
+        assertEquals(
+            listOf("gemini-2.5-flash-image", "gemini-2.0-flash-preview-image-generation"),
+            PersonalAiClient.GEMINI_IMAGE_EDIT_MODELS
+        )
         assertEquals("@cf/black-forest-labs/flux-1-schnell", PersonalAiClient.CLOUDFLARE_IMAGE_MODEL)
         assertEquals(3, AiImageSize.entries.size)
         assertEquals(6, AiImageStyle.entries.size)
+    }
+
+    @Test
+    fun orderedModels_movesPreferredFirstWithoutDroppingFallbacks() {
+        val defaults = listOf("gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest")
+        assertEquals(defaults, PersonalAiClient.orderedModels(defaults, null))
+        assertEquals(
+            listOf("gemini-2.0-flash", "gemini-2.5-flash", "gemini-flash-latest"),
+            PersonalAiClient.orderedModels(defaults, "gemini-2.0-flash")
+        )
+        assertEquals(defaults, PersonalAiClient.orderedModels(defaults, "unknown-model"))
+    }
+
+    @Test
+    fun isModelUnavailableError_detects404AndNotFound() {
+        assertTrue(PersonalAiClient.isModelUnavailableError(404, ""))
+        assertTrue(PersonalAiClient.isModelUnavailableError(400, """{"error":{"message":"Model not found"}}"""))
+        assertFalse(PersonalAiClient.isModelUnavailableError(401, """{"error":{"message":"Unauthorized"}}"""))
+        assertFalse(PersonalAiClient.isModelUnavailableError(429, """{"error":{"message":"Quota exceeded"}}"""))
+    }
+
+    @Test
+    fun classifyChatIntent_routesEditsQuestionsAndGeneration() {
+        assertEquals(
+            PersonalAiClient.ChatIntent.IMAGE_EDIT,
+            PersonalAiClient.classifyChatIntent("cartoon bana do", hasImage = true)
+        )
+        assertEquals(
+            PersonalAiClient.ChatIntent.IMAGE_EDIT,
+            PersonalAiClient.classifyChatIntent("is tarah ki image bana kar do", hasImage = true)
+        )
+        assertEquals(
+            PersonalAiClient.ChatIntent.IMAGE_EDIT,
+            PersonalAiClient.classifyChatIntent("background change karo", hasImage = true)
+        )
+        assertEquals(
+            PersonalAiClient.ChatIntent.TEXT_CHAT,
+            PersonalAiClient.classifyChatIntent("yeh kya hai?", hasImage = true)
+        )
+        // Unsure with photo attached defaults to editing the photo
+        assertEquals(
+            PersonalAiClient.ChatIntent.IMAGE_EDIT,
+            PersonalAiClient.classifyChatIntent("sunset vibes", hasImage = true)
+        )
+        assertEquals(
+            PersonalAiClient.ChatIntent.IMAGE_GENERATE,
+            PersonalAiClient.classifyChatIntent("ek cute cat ki image bana do", hasImage = false)
+        )
+        assertEquals(
+            PersonalAiClient.ChatIntent.TEXT_CHAT,
+            PersonalAiClient.classifyChatIntent("YouTube short ke liye script likho", hasImage = false)
+        )
     }
 
     @Test
@@ -176,8 +235,8 @@ class PersonalAiUnitTest {
 
     @Test
     fun geminiVisionAndEditPayloads_includeInlineImageAndExpectedModels() {
-        assertEquals("gemini-2.5-flash", PersonalAiClient.GEMINI_VISION_MODEL)
-        assertEquals("gemini-2.5-flash-image", PersonalAiClient.GEMINI_IMAGE_EDIT_MODEL)
+        assertTrue(PersonalAiClient.GEMINI_CHAT_MODELS.contains("gemini-2.5-flash"))
+        assertTrue(PersonalAiClient.GEMINI_IMAGE_EDIT_MODELS.contains("gemini-2.5-flash-image"))
 
         val vision = PersonalAiClient.buildGeminiVisionPayload(
             history = listOf(ChatTurn("user", "Salam")),

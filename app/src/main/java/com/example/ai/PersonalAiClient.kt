@@ -60,18 +60,158 @@ enum class AiImageStyle(
 
 object PersonalAiClient {
 
-    const val GEMINI_MODEL = "gemini-3.5-flash-lite"
-    const val GEMINI_VISION_MODEL = "gemini-2.5-flash"
-    const val GEMINI_IMAGE_EDIT_MODEL = "gemini-2.5-flash-image"
+    val GEMINI_CHAT_MODELS = listOf(
+        "gemini-2.5-flash",
+        "gemini-2.0-flash",
+        "gemini-flash-latest"
+    )
+    val GEMINI_IMAGE_EDIT_MODELS = listOf(
+        "gemini-2.5-flash-image",
+        "gemini-2.0-flash-preview-image-generation"
+    )
+
     const val CLOUDFLARE_IMAGE_MODEL = "@cf/black-forest-labs/flux-1-schnell"
 
-    private const val GEMINI_ENDPOINT =
-        "https://generativelanguage.googleapis.com/v1beta/models/$GEMINI_MODEL:generateContent"
-    private const val GEMINI_VISION_ENDPOINT =
-        "https://generativelanguage.googleapis.com/v1beta/models/$GEMINI_VISION_MODEL:generateContent"
-    private const val GEMINI_IMAGE_EDIT_ENDPOINT =
-        "https://generativelanguage.googleapis.com/v1beta/models/$GEMINI_IMAGE_EDIT_MODEL:generateContent"
+    private const val GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
     private const val CF_BASE = "https://api.cloudflare.com/client/v4/accounts"
+
+    private const val MODEL_PREFS_NAME = "salman_ai_model_prefs"
+    private const val PREF_LAST_CHAT_MODEL = "last_working_chat_model"
+    private const val PREF_LAST_IMAGE_MODEL = "last_working_image_model"
+
+    @Volatile
+    private var lastWorkingChatModel: String? = null
+
+    @Volatile
+    private var lastWorkingImageModel: String? = null
+
+    @Volatile
+    private var prefsLoaded = false
+
+    private fun ensurePrefsLoaded(context: Context) {
+        if (prefsLoaded) return
+        runCatching {
+            val prefs = context.applicationContext.getSharedPreferences(MODEL_PREFS_NAME, Context.MODE_PRIVATE)
+            if (lastWorkingChatModel == null) {
+                lastWorkingChatModel = prefs.getString(PREF_LAST_CHAT_MODEL, null)
+                    ?.takeIf { it in GEMINI_CHAT_MODELS }
+            }
+            if (lastWorkingImageModel == null) {
+                lastWorkingImageModel = prefs.getString(PREF_LAST_IMAGE_MODEL, null)
+                    ?.takeIf { it in GEMINI_IMAGE_EDIT_MODELS }
+            }
+        }
+        prefsLoaded = true
+    }
+
+    private fun rememberWorkingChatModel(context: Context, model: String) {
+        lastWorkingChatModel = model
+        runCatching {
+            context.applicationContext
+                .getSharedPreferences(MODEL_PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(PREF_LAST_CHAT_MODEL, model)
+                .apply()
+        }
+    }
+
+    private fun rememberWorkingImageModel(context: Context, model: String) {
+        lastWorkingImageModel = model
+        runCatching {
+            context.applicationContext
+                .getSharedPreferences(MODEL_PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(PREF_LAST_IMAGE_MODEL, model)
+                .apply()
+        }
+    }
+
+    internal fun orderedModels(defaults: List<String>, preferred: String?): List<String> {
+        if (preferred.isNullOrBlank() || preferred !in defaults) return defaults
+        return listOf(preferred) + defaults.filterNot { it == preferred }
+    }
+
+    internal fun isModelUnavailableError(statusCode: Int, body: String): Boolean {
+        if (statusCode == 404) return true
+        val lower = body.lowercase()
+        return statusCode == 400 && (
+            lower.contains("not found") ||
+                lower.contains("not available") ||
+                lower.contains("is not supported") ||
+                lower.contains("does not exist") ||
+                lower.contains("model_not_found")
+            )
+    }
+
+    enum class ChatIntent {
+        IMAGE_EDIT,
+        IMAGE_GENERATE,
+        TEXT_CHAT
+    }
+
+    private val EDIT_OR_CREATE_KEYWORDS = listOf(
+        // English
+        "make image", "make an image", "create image", "create an image",
+        "generate image", "generate an image", "make photo", "create photo",
+        "generate photo", "make picture", "draw ", "draw a ", "sketch",
+        "cartoon", "anime", "3d style", "make this", "make it ",
+        "turn into", "turn this", "convert to", "convert this", "transform",
+        "edit this", "edit photo", "edit image", "edit my",
+        "change background", "replace background", "remove background",
+        "change bg", "change color", "change colour", "change outfit",
+        "change clothes", "change hair", "restyle", "make logo", "make poster",
+        "make thumbnail", "create logo", "create poster", "create thumbnail",
+        "paint ", "illustrat", "enhance photo", "enhance image", "retouch",
+        // Roman Urdu / Hindi
+        "bana do", "banado", "bana kar", "banakar", "banao", "bna do", "bnado",
+        "tasveer bana", "taswir bana", "image bana", "photo bana", "pic bana",
+        "logo bana", "poster bana", "thumbnail bana", "dp bana",
+        "cartoon bana", "anime bana", "3d bana", "sketch bana",
+        "background change", "bg change", "background hata", "background badal",
+        "bg hata", "color change", "colour change", "rang badal",
+        "kapde change", "kapray change", "kapde badal", "hair change",
+        "edit kar", "edit kro", "edit kardo", "edit kardo",
+        "is tarah ki", "is tarha ki", "is jaisi", "aisi image", "aesi image",
+        "aisi tasveer", "aesi tasveer", "hd kar", "filter lag",
+        // Urdu script
+        "بنا دو", "بنا کر", "بناؤ", "تصویر بنا", "امیج بنا", "فوٹو بنا",
+        "کارٹون", "اینیمی", "بیک گراؤنڈ", "ایڈٹ", "تبدیل کرو", "اس طرح کی"
+    )
+
+    private val TEXT_QUESTION_KEYWORDS = listOf(
+        "what is", "what are", "what does", "who is", "where is", "when was",
+        "how many", "how to", "how do", "why is", "describe", "explain",
+        "tell me", "read this", "read text", "translate", "analyze", "analyse",
+        "summarize", "summarise", "count ", "identify", "check this", "caption for",
+        "kya hai", "kya h", "ye kya", "yeh kya", "is mein kya", "isme kya",
+        "batao", "bata do", "bataye", "bataen", "parh", "padh", "likha hai",
+        "tarjuma", "matlab", "samjhao", "naam kya",
+        "کیا ہے", "بتاؤ", "بتائیں", "پڑھو", "ترجمہ", "مطلب", "سمجھاؤ", "یہ کیا"
+    )
+
+    internal fun classifyChatIntent(text: String, hasImage: Boolean): ChatIntent {
+        val lower = text.trim().lowercase()
+        if (lower.isEmpty()) {
+            return if (hasImage) ChatIntent.TEXT_CHAT else ChatIntent.TEXT_CHAT
+        }
+        val hasEditOrCreate = EDIT_OR_CREATE_KEYWORDS.any { lower.contains(it) } ||
+            lower.startsWith("draw ") ||
+            lower.startsWith("edit ") ||
+            lower.startsWith("cartoon") ||
+            lower.startsWith("anime")
+        val hasQuestion = lower.contains("?") || TEXT_QUESTION_KEYWORDS.any { lower.contains(it) }
+
+        return if (hasImage) {
+            when {
+                hasEditOrCreate -> ChatIntent.IMAGE_EDIT
+                hasQuestion -> ChatIntent.TEXT_CHAT
+                // Per user spec: when unsure and a photo is attached, edit the photo
+                else -> ChatIntent.IMAGE_EDIT
+            }
+        } else {
+            if (hasEditOrCreate) ChatIntent.IMAGE_GENERATE else ChatIntent.TEXT_CHAT
+        }
+    }
 
     private const val CONNECT_TIMEOUT_MS = 15_000
     private const val READ_TIMEOUT_GEMINI_MS = 45_000
@@ -126,17 +266,22 @@ object PersonalAiClient {
             statusCode == 404 && provider == "Cloudflare" ->
                 AiResult.Error("Wrong Cloudflare Account ID or AI model not available. Check your Account ID.", isKeyIssue = true)
 
-            statusCode == 404 && provider == "Gemini" ->
-                AiResult.Error("Gemini model ($GEMINI_MODEL) is not available for this key right now.")
+            statusCode == 404 && provider == "Gemini" -> {
+                val detail = apiDetail?.take(180).orEmpty()
+                AiResult.Error(
+                    if (detail.isNotBlank()) "Gemini ($statusCode): $detail"
+                    else "Gemini ($statusCode): Model not available for this key."
+                )
+            }
 
             statusCode in 500..599 ->
-                AiResult.Error("$provider server is busy right now. Please try again in a moment.")
+                AiResult.Error("$provider server is busy ($statusCode). ${apiDetail?.take(120) ?: "Please try again in a moment."}")
 
             statusCode == 400 && lower.contains("safety") ->
                 AiResult.Error("Request was blocked by safety rules. Try describing it differently.")
 
             else -> {
-                val safeMsg = apiDetail?.take(140)
+                val safeMsg = apiDetail?.take(180)
                 if (!safeMsg.isNullOrBlank()) {
                     AiResult.Error("$provider error ($statusCode): $safeMsg")
                 } else {
@@ -192,7 +337,7 @@ object PersonalAiClient {
                 )
                 put("generationConfig", JSONObject().put("maxOutputTokens", 8))
             }
-            val result = executeGeminiRequest(trimmed, payload)
+            val result = executeGeminiChatWithFallback(context, trimmed, payload)
             when (result) {
                 is AiResult.Success -> AiResult.Success("Connected")
                 is AiResult.Error -> result
@@ -251,7 +396,7 @@ object PersonalAiClient {
             )
         }
 
-        executeGeminiRequest(trimmedKey, payload)
+        executeGeminiChatWithFallback(context, trimmedKey, payload)
     }
 
     suspend fun expandImagePromptWithGemini(
@@ -296,15 +441,50 @@ object PersonalAiClient {
             )
         }
 
-        executeGeminiRequest(trimmedKey, payload)
+        executeGeminiChatWithFallback(context, trimmedKey, payload)
     }
 
-    private fun executeGeminiRequest(
+    private fun executeGeminiChatWithFallback(
+        context: Context,
         apiKey: String,
         payload: JSONObject,
-        endpoint: String = GEMINI_ENDPOINT,
         readTimeoutMs: Int = READ_TIMEOUT_GEMINI_MS
     ): AiResult<String> {
+        ensurePrefsLoaded(context)
+        val candidates = orderedModels(GEMINI_CHAT_MODELS, lastWorkingChatModel)
+        var lastError: AiResult.Error? = null
+
+        for (model in candidates) {
+            val endpoint = "$GEMINI_API_BASE/$model:generateContent"
+            val attempt = executeGeminiSingleTextRequest(apiKey, payload, endpoint, model, readTimeoutMs)
+            when (attempt) {
+                is GeminiAttempt.Success -> {
+                    rememberWorkingChatModel(context, model)
+                    return AiResult.Success(attempt.value)
+                }
+                is GeminiAttempt.Failure -> {
+                    lastError = attempt.error
+                    if (!attempt.shouldTryNextModel) {
+                        return attempt.error
+                    }
+                }
+            }
+        }
+        return lastError ?: AiResult.Error("Gemini request failed on all available models.")
+    }
+
+    private sealed interface GeminiAttempt<out T> {
+        data class Success<T>(val value: T) : GeminiAttempt<T>
+        data class Failure(val error: AiResult.Error, val shouldTryNextModel: Boolean) : GeminiAttempt<Nothing>
+    }
+
+    private fun executeGeminiSingleTextRequest(
+        apiKey: String,
+        payload: JSONObject,
+        endpoint: String,
+        modelName: String,
+        readTimeoutMs: Int
+    ): GeminiAttempt<String> {
         var conn: HttpURLConnection? = null
         return try {
             conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
@@ -323,16 +503,26 @@ object PersonalAiClient {
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
             if (code !in 200..299) {
-                return mapHttpError("Gemini", code, body)
+                val shouldFallback = isModelUnavailableError(code, body)
+                val detail = extractErrorMessage(body)?.take(180)
+                val err = if (shouldFallback) {
+                    AiResult.Error("Gemini ($modelName, $code): ${detail ?: "Model not available"}")
+                } else {
+                    mapHttpError("Gemini", code, body)
+                }
+                return GeminiAttempt.Failure(err, shouldFallback)
             }
             val text = parseGeminiReply(body)
             if (text.isNullOrBlank()) {
-                AiResult.Error("Gemini returned an empty reply. Please try rephrasing your message.")
+                GeminiAttempt.Failure(
+                    AiResult.Error("Gemini ($modelName) returned an empty reply. Please try rephrasing."),
+                    shouldTryNextModel = false
+                )
             } else {
-                AiResult.Success(text.trim())
+                GeminiAttempt.Success(text.trim())
             }
         } catch (t: Throwable) {
-            mapNetworkException("Gemini", t)
+            GeminiAttempt.Failure(mapNetworkException("Gemini", t), shouldTryNextModel = false)
         } finally {
             conn?.disconnect()
         }
@@ -359,10 +549,10 @@ object PersonalAiClient {
         val prompt = userMessage.trim().ifBlank { "Describe this image in detail." }
         val base64 = Base64.encodeToString(imageBytes, Base64.NO_WRAP)
         val payload = buildGeminiVisionPayload(history, prompt, base64, imageMimeType)
-        executeGeminiRequest(
+        executeGeminiChatWithFallback(
+            context = context,
             apiKey = trimmedKey,
             payload = payload,
-            endpoint = GEMINI_VISION_ENDPOINT,
             readTimeoutMs = READ_TIMEOUT_GEMINI_MS
         )
     }
@@ -444,16 +634,119 @@ object PersonalAiClient {
 
         val base64 = Base64.encodeToString(imageBytes, Base64.NO_WRAP)
         val payload = buildGeminiImageEditPayload(cleanPrompt, style, size, base64, imageMimeType)
+        executeGeminiImageWithFallback(context, trimmedKey, payload, cropToSize = size)
+    }
 
+    suspend fun generateOrEditImageInChat(
+        context: Context,
+        apiKey: String,
+        userPrompt: String,
+        imageBytes: ByteArray? = null,
+        imageMimeType: String = "image/jpeg"
+    ): AiResult<GeneratedImagePayload> = withContext(Dispatchers.IO) {
+        val trimmedKey = apiKey.trim()
+        if (trimmedKey.isEmpty()) {
+            return@withContext AiResult.Error("Gemini API key missing. Add it in AI Settings first.", isKeyIssue = true)
+        }
+        val cleanPrompt = userPrompt.trim()
+        if (cleanPrompt.isEmpty()) {
+            return@withContext AiResult.Error("Please write what image you want to create or edit.")
+        }
+        if (!hasInternetConnection(context)) {
+            return@withContext AiResult.Error("No internet connection. Check Wi-Fi or mobile data.")
+        }
+        val parts = JSONArray().apply {
+            if (imageBytes != null && imageBytes.isNotEmpty()) {
+                val base64 = Base64.encodeToString(imageBytes, Base64.NO_WRAP)
+                put(
+                    JSONObject().put(
+                        "inline_data",
+                        JSONObject().apply {
+                            put("mime_type", imageMimeType)
+                            put("data", base64)
+                        }
+                    )
+                )
+                put(
+                    JSONObject().put(
+                        "text",
+                        "Edit the provided image according to this request: $cleanPrompt. Return the edited image."
+                    )
+                )
+            } else {
+                put(
+                    JSONObject().put(
+                        "text",
+                        "Generate a high-quality image matching this request: $cleanPrompt. Return the generated image."
+                    )
+                )
+            }
+        }
+        val payload = JSONObject().apply {
+            put(
+                "contents",
+                JSONArray().put(
+                    JSONObject().apply {
+                        put("role", "user")
+                        put("parts", parts)
+                    }
+                )
+            )
+            put(
+                "generationConfig",
+                JSONObject().apply {
+                    put("responseModalities", JSONArray().put("TEXT").put("IMAGE"))
+                }
+            )
+        }
+        executeGeminiImageWithFallback(context, trimmedKey, payload, cropToSize = null)
+    }
+
+    private fun executeGeminiImageWithFallback(
+        context: Context,
+        apiKey: String,
+        payload: JSONObject,
+        cropToSize: AiImageSize?
+    ): AiResult<GeneratedImagePayload> {
+        ensurePrefsLoaded(context)
+        val candidates = orderedModels(GEMINI_IMAGE_EDIT_MODELS, lastWorkingImageModel)
+        var lastError: AiResult.Error? = null
+
+        for (model in candidates) {
+            val endpoint = "$GEMINI_API_BASE/$model:generateContent"
+            val attempt = executeGeminiSingleImageRequest(apiKey, payload, endpoint, model, cropToSize)
+            when (attempt) {
+                is GeminiAttempt.Success -> {
+                    rememberWorkingImageModel(context, model)
+                    return AiResult.Success(attempt.value)
+                }
+                is GeminiAttempt.Failure -> {
+                    lastError = attempt.error
+                    if (!attempt.shouldTryNextModel) {
+                        return attempt.error
+                    }
+                }
+            }
+        }
+        return lastError ?: AiResult.Error("Image generation failed on all available Gemini models.")
+    }
+
+    private fun executeGeminiSingleImageRequest(
+        apiKey: String,
+        payload: JSONObject,
+        endpoint: String,
+        modelName: String,
+        cropToSize: AiImageSize?
+    ): GeminiAttempt<GeneratedImagePayload> {
         var conn: HttpURLConnection? = null
-        try {
-            conn = (URL(GEMINI_IMAGE_EDIT_ENDPOINT).openConnection() as HttpURLConnection).apply {
+        return try {
+            conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 connectTimeout = CONNECT_TIMEOUT_MS
                 readTimeout = READ_TIMEOUT_IMAGE_MS
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                setRequestProperty("x-goog-api-key", trimmedKey)
+                setRequestProperty("x-goog-api-key", apiKey)
             }
             conn.outputStream.bufferedWriter(Charsets.UTF_8).use { writer ->
                 writer.write(payload.toString())
@@ -462,35 +755,49 @@ object PersonalAiClient {
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
             if (code !in 200..299) {
-                return@withContext mapHttpError("Gemini", code, body)
+                val shouldFallback = isModelUnavailableError(code, body)
+                val detail = extractErrorMessage(body)?.take(180)
+                val err = if (shouldFallback) {
+                    AiResult.Error("Gemini ($modelName, $code): ${detail ?: "Model not available"}")
+                } else {
+                    mapHttpError("Gemini", code, body)
+                }
+                return GeminiAttempt.Failure(err, shouldFallback)
             }
 
             val parsed = parseGeminiImageReply(body)
             if (parsed == null) {
                 val fallbackText = parseGeminiReply(body)?.trim()
                 val msg = if (!fallbackText.isNullOrBlank()) {
-                    fallbackText.take(180)
+                    "Gemini ($modelName): ${fallbackText.take(180)}"
                 } else {
-                    "Gemini did not return an edited image. Try describing your edit differently."
+                    "Gemini ($modelName) did not return an image. Try describing your request differently."
                 }
-                return@withContext AiResult.Error(msg)
+                return GeminiAttempt.Failure(AiResult.Error(msg), shouldTryNextModel = false)
             }
 
             val decoded = runCatching { Base64.decode(parsed.second, Base64.DEFAULT) }.getOrNull()
             if (decoded == null || decoded.isEmpty()) {
-                return@withContext AiResult.Error("Could not decode the edited image. Please try again.")
+                return GeminiAttempt.Failure(
+                    AiResult.Error("Could not decode the image returned by $modelName."),
+                    shouldTryNextModel = false
+                )
             }
             val isPng = parsed.first.contains("png", ignoreCase = true) || isPngMagicBytes(decoded)
-            val cropped = cropImageToAspectRatio(decoded, size, isPng)
-            AiResult.Success(
+            val finalBytes = if (cropToSize != null) {
+                cropImageToAspectRatio(decoded, cropToSize, isPng)
+            } else {
+                decoded
+            }
+            GeminiAttempt.Success(
                 GeneratedImagePayload(
-                    bytes = cropped,
+                    bytes = finalBytes,
                     extension = if (isPng) "png" else "jpg",
                     mimeType = if (isPng) "image/png" else "image/jpeg"
                 )
             )
         } catch (t: Throwable) {
-            mapNetworkException("Gemini", t)
+            GeminiAttempt.Failure(mapNetworkException("Gemini", t), shouldTryNextModel = false)
         } finally {
             conn?.disconnect()
         }

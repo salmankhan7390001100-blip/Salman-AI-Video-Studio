@@ -31,7 +31,7 @@ import org.json.JSONObject
 
 private const val TAG = "StudioAiService"
 private const val PRIMARY_MODEL = "gemini-4-hydrogen"
-private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
+private const val FALLBACK_MODEL = "gemini-2.5-flash"
 private const val PRIMARY_TIMEOUT_MS = 25_000L
 private const val FALLBACK_TIMEOUT_MS = 35_000L
 
