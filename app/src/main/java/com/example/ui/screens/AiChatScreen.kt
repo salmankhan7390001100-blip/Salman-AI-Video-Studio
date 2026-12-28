@@ -146,6 +146,7 @@ fun AiChatScreen(
     onDeleteSession: (String) -> Unit,
     onSendMessage: (String) -> Unit,
     onSaveImage: (String) -> Unit = {},
+    onRetry: () -> Unit = {},
     onDismissError: () -> Unit
 ) {
     BackHandler { onBack() }
@@ -352,6 +353,13 @@ fun AiChatScreen(
                 if (banner.isKeyIssue) {
                     TextButton(onClick = onOpenSettings) {
                         Text("Settings", color = StudioNeon)
+                    }
+                } else if (banner.canRetry) {
+                    TextButton(
+                        onClick = onRetry,
+                        modifier = Modifier.testTag("ai_chat_retry_button")
+                    ) {
+                        Text("Retry", color = StudioNeon)
                     }
                 } else {
                     TextButton(onClick = onDismissError) {

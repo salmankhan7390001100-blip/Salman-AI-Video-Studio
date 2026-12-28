@@ -10,9 +10,14 @@ import android.util.Log
 import android.webkit.MimeTypeMap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.ai.StudioAiService
+import android.graphics.Bitmap
+import com.example.ai.AiImageSize
+import com.example.ai.AiKeyStore
+import com.example.ai.AiResult
+import com.example.ai.SharedAiService
 import com.example.audio.AudioTools
 import com.example.audio.SoundEffectPreset
+import java.io.ByteArrayOutputStream
 import com.example.data.ProjectJsonCodec
 import com.example.data.StudioDatabase
 import com.example.data.StudioRepository
@@ -110,7 +115,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val repository: StudioRepository by lazy {
         StudioRepository(StudioDatabase.getInstance(application).projectDao())
     }
-    private val aiService = StudioAiService()
+    private val keyStore: AiKeyStore by lazy { AiKeyStore(application) }
+    private var lastAiRetryAction: (() -> Unit)? = null
 
     val projects: StateFlow<List<VideoProject>> = repository.projects
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -157,6 +163,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _scriptScenes = MutableStateFlow<List<ScriptScenePlan>>(emptyList())
     val scriptScenes: StateFlow<List<ScriptScenePlan>> = _scriptScenes.asStateFlow()
+
+    private val _scriptSceneAssets = MutableStateFlow<Map<String, MediaAsset>>(emptyMap())
+    val scriptSceneAssets: StateFlow<Map<String, MediaAsset>> = _scriptSceneAssets.asStateFlow()
 
     private val _captionCues = MutableStateFlow<List<CaptionCue>>(emptyList())
     val captionCues: StateFlow<List<CaptionCue>> = _captionCues.asStateFlow()
@@ -1165,29 +1174,45 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         postStatus("Cleared keyframes")
     }
 
-    // --- AI Studio Actions ---
+    // --- AI Studio Actions (All routed via SharedAiService) ---
+    fun retryLastAiTask() {
+        lastAiRetryAction?.invoke()
+    }
+
     fun runAutoEdit(style: AiEditStyle, targetDurationSec: Int, captionLanguage: String) {
         val proj = _activeProject.value ?: return
+        lastAiRetryAction = { runAutoEdit(style, targetDurationSec, captionLanguage) }
         viewModelScope.launch {
-            _aiTaskState.value = AiTaskState.Loading("Gemini is crafting your ${style.label} edit...")
+            _aiTaskState.value = AiTaskState.Loading("Crafting your ${style.label} edit...")
             try {
-                val plan = aiService.generateAutoEditPlan(
+                val keys = keyStore.loadKeys()
+                val res = SharedAiService.generateAutoEditPlan(
+                    context = getApplication(),
+                    keys = keys,
                     projectName = proj.name,
                     style = style,
                     assets = proj.mediaAssets,
                     targetDurationSec = targetDurationSec,
                     captionLanguage = captionLanguage
                 )
-                _autoEditPlan.value = plan
-                _aiTaskState.value = AiTaskState.Success("Generated ${plan.decisions.size} smart editing decisions")
+                when (res) {
+                    is AiResult.Success -> {
+                        lastAiRetryAction = null
+                        _autoEditPlan.value = res.data
+                        _aiTaskState.value = AiTaskState.Success("Generated ${res.data.decisions.size} smart editing decisions")
+                    }
+                    is AiResult.Error -> {
+                        _aiTaskState.value = AiTaskState.Error(SharedAiService.FRIENDLY_BUSY_MESSAGE)
+                    }
+                }
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "Auto Edit timed out", e)
-                _aiTaskState.value = AiTaskState.Error("AI request timed out. Please check connection and retry.")
+                _aiTaskState.value = AiTaskState.Error(SharedAiService.FRIENDLY_BUSY_MESSAGE)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Auto Edit failed", e)
-                _aiTaskState.value = AiTaskState.Error(e.localizedMessage ?: "AI Auto Edit failed.")
+                _aiTaskState.value = AiTaskState.Error(SharedAiService.FRIENDLY_BUSY_MESSAGE)
             }
         }
     }
@@ -1277,20 +1302,116 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             _aiTaskState.value = AiTaskState.Error("Enter a video topic or script first.")
             return
         }
+        lastAiRetryAction = { runScriptToVideo(topic, language, targetDurationSec) }
         viewModelScope.launch {
-            _aiTaskState.value = AiTaskState.Loading("Writing scenes & narration with Gemini...")
+            _aiTaskState.value = AiTaskState.Loading("Writing scenes & narration...")
             try {
-                val scenes = aiService.generateScriptScenes(topic.trim(), language, targetDurationSec)
-                _scriptScenes.value = scenes
-                _aiTaskState.value = AiTaskState.Success("Generated ${scenes.size} storyboard scenes")
+                val keys = keyStore.loadKeys()
+                val res = SharedAiService.generateScriptScenes(
+                    context = getApplication(),
+                    keys = keys,
+                    topic = topic.trim(),
+                    language = language,
+                    targetDurationSec = targetDurationSec
+                )
+                when (res) {
+                    is AiResult.Success -> {
+                        lastAiRetryAction = null
+                        _scriptScenes.value = res.data
+                        _scriptSceneAssets.value = emptyMap()
+                        _aiTaskState.value = AiTaskState.Success("Generated ${res.data.size} storyboard scenes")
+                    }
+                    is AiResult.Error -> {
+                        _aiTaskState.value = AiTaskState.Error(SharedAiService.FRIENDLY_BUSY_MESSAGE)
+                    }
+                }
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "Script-to-Video timed out", e)
-                _aiTaskState.value = AiTaskState.Error("AI request timed out. Please retry.")
+                _aiTaskState.value = AiTaskState.Error(SharedAiService.FRIENDLY_BUSY_MESSAGE)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Script-to-Video failed", e)
-                _aiTaskState.value = AiTaskState.Error(e.localizedMessage ?: "Script generation failed.")
+                _aiTaskState.value = AiTaskState.Error(SharedAiService.FRIENDLY_BUSY_MESSAGE)
+            }
+        }
+    }
+
+    fun generateImagesForScriptScenes(size: AiImageSize = AiImageSize.SHORT_9_16) {
+        val scenes = _scriptScenes.value
+        if (scenes.isEmpty()) return
+        val effectiveSize = if (size == AiImageSize.ORIGINAL) AiImageSize.SHORT_9_16 else size
+        lastAiRetryAction = { generateImagesForScriptScenes(effectiveSize) }
+        viewModelScope.launch {
+            val keys = keyStore.loadKeys()
+            val generated = _scriptSceneAssets.value.toMutableMap()
+            var createdCount = 0
+            var skippedCount = 0
+
+            scenes.forEachIndexed { idx, scene ->
+                _aiTaskState.value = AiTaskState.Loading("Generating scene image ${idx + 1} of ${scenes.size}...")
+                try {
+                    val imgRes = SharedAiService.runImageGenerate(
+                        context = getApplication(),
+                        keys = keys,
+                        prompt = scene.visualPrompt.ifBlank { scene.narration },
+                        size = effectiveSize
+                    )
+                    when (imgRes) {
+                        is AiResult.Success -> {
+                            val (payload, _) = imgRes.data
+                            val savedAsset = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    val assetId = UUID.randomUUID().toString()
+                                    val ext = payload.extension.ifBlank { "jpg" }
+                                    val mediaDir = File(getApplication<Application>().filesDir, "media").apply { mkdirs() }
+                                    val outFile = File(mediaDir, "scene_${scene.sceneNumber}_${assetId}.$ext")
+                                    outFile.writeBytes(payload.bytes)
+                                    MediaAsset(
+                                        id = assetId,
+                                        name = "Scene ${scene.sceneNumber}",
+                                        kind = MediaKind.IMAGE,
+                                        uriString = Uri.fromFile(outFile).toString(),
+                                        mimeType = payload.mimeType,
+                                        sizeBytes = outFile.length(),
+                                        durationSec = scene.duration,
+                                        width = effectiveSize.width,
+                                        height = effectiveSize.height
+                                    )
+                                }.getOrNull()
+                            }
+                            if (savedAsset != null) {
+                                generated[scene.id] = savedAsset
+                                _scriptSceneAssets.value = generated.toMap()
+                                createdCount++
+                            } else {
+                                skippedCount++
+                            }
+                        }
+                        is AiResult.Error -> {
+                            // Per-scene failure skips only that scene and keeps generating the rest
+                            Log.w(TAG, "Scene ${scene.sceneNumber} image skipped: ${imgRes.message}")
+                            skippedCount++
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "Scene ${scene.sceneNumber} image error skipped", e)
+                    skippedCount++
+                }
+            }
+
+            if (createdCount > 0) {
+                lastAiRetryAction = null
+                val msg = if (skippedCount > 0) {
+                    "Created $createdCount scene images ($skippedCount skipped)"
+                } else {
+                    "Created all $createdCount scene images"
+                }
+                _aiTaskState.value = AiTaskState.Success(msg)
+            } else {
+                _aiTaskState.value = AiTaskState.Error(SharedAiService.FRIENDLY_BUSY_MESSAGE)
             }
         }
     }
@@ -1300,14 +1421,21 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val proj = _activeProject.value ?: return
         if (scenes.isEmpty()) return
 
+        val sceneAssets = _scriptSceneAssets.value
+        val addedAssets = mutableListOf<MediaAsset>()
         val colors = listOf(0xFF0EA5E9, 0xFF3B82F6, 0xFF6366F1, 0xFF06B6D4, 0xFF10B981, 0xFF8B5CF6)
         var cursor = proj.clips.filter { it.kind == TrackKind.VIDEO }.maxOfOrNull { it.endTime } ?: 0f
         val newClips = mutableListOf<TimelineClip>()
         scenes.forEachIndexed { i, scene ->
+            val matchedAsset = sceneAssets[scene.id]
+            if (matchedAsset != null && proj.mediaAssets.none { it.id == matchedAsset.id }) {
+                addedAssets += matchedAsset
+            }
             newClips += TimelineClip(
                 trackId = "track_video",
                 kind = TrackKind.VIDEO,
                 name = "Scene ${scene.sceneNumber}",
+                assetId = matchedAsset?.id,
                 accentHex = colors[i % colors.size],
                 startTime = cursor,
                 duration = scene.duration,
@@ -1336,46 +1464,105 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             }
             cursor += scene.duration
         }
-        mutateProject { it.copy(clips = it.clips + newClips) }
+        mutateProject { it.copy(mediaAssets = it.mediaAssets + addedAssets, clips = it.clips + newClips) }
         _selectedClipId.value = newClips.firstOrNull()?.id
         _currentScreen.value = StudioScreen.EDITOR
         postStatus("Added ${scenes.size} scenes to timeline")
     }
 
     fun runCaptionGenerator(sourceText: String, languageMode: String, attachCurrentFrame: Boolean) {
-        if (sourceText.isBlank()) {
+        val proj = _activeProject.value ?: return
+        val hasAudioAsset = proj.mediaAssets.any { it.kind == MediaKind.AUDIO && it.uriString.isNotBlank() }
+        if (sourceText.isBlank() && !hasAudioAsset) {
             _aiTaskState.value = AiTaskState.Error("Enter dialogue text or scene notes to generate captions.")
             return
         }
-        val proj = _activeProject.value ?: return
+        lastAiRetryAction = { runCaptionGenerator(sourceText, languageMode, attachCurrentFrame) }
         viewModelScope.launch {
             _aiTaskState.value = AiTaskState.Loading("Generating timecoded captions...")
             try {
-                val frameBmp = if (attachCurrentFrame) {
+                val keys = keyStore.loadKeys()
+                var effectiveText = sourceText.trim()
+
+                // If user left dialogue blank and project has an audio file, transcribe it via SharedAiService first.
+                if (effectiveText.isEmpty() && hasAudioAsset) {
+                    _aiTaskState.value = AiTaskState.Loading("Transcribing project audio...")
+                    val audioAsset = proj.mediaAssets.firstOrNull { it.kind == MediaKind.AUDIO && it.uriString.isNotBlank() }
+                    val audioFile = withContext(Dispatchers.IO) {
+                        val uriStr = audioAsset?.uriString.orEmpty()
+                        val uri = runCatching { Uri.parse(uriStr) }.getOrNull() ?: return@withContext null
+                        if (uri.scheme == "file" && uri.path != null) {
+                            File(uri.path!!)
+                        } else {
+                            runCatching {
+                                val tmp = File.createTempFile("caption_audio_", ".m4a", getApplication<Application>().cacheDir)
+                                getApplication<Application>().contentResolver.openInputStream(uri)?.use { input ->
+                                    tmp.outputStream().use { output -> input.copyTo(output) }
+                                }
+                                if (tmp.length() > 0L) tmp else null
+                            }.getOrNull()
+                        }
+                    }
+                    if (audioFile != null && audioFile.exists() && audioFile.length() > 0L) {
+                        val txRes = SharedAiService.runTranscribe(getApplication(), keys, audioFile)
+                        if (txRes is AiResult.Success) {
+                            effectiveText = txRes.data
+                        }
+                        if (audioFile.parentFile == getApplication<Application>().cacheDir) {
+                            runCatching { audioFile.delete() }
+                        }
+                    }
+                    if (effectiveText.isEmpty()) {
+                        _aiTaskState.value = AiTaskState.Error(SharedAiService.FRIENDLY_BUSY_MESSAGE)
+                        return@launch
+                    }
+                }
+
+                _aiTaskState.value = AiTaskState.Loading("Generating timecoded captions...")
+                val frameBytes = if (attachCurrentFrame) {
                     withContext(Dispatchers.IO) {
-                        val activeClip = proj.clips.firstOrNull {
-                            it.kind == TrackKind.VIDEO && _playheadSec.value in it.startTime..it.endTime
-                        } ?: proj.clips.firstOrNull { it.kind == TrackKind.VIDEO }
-                        val asset = proj.mediaAssets.firstOrNull { it.id == activeClip?.assetId }
-                        VideoExporter.loadFrameBitmap(getApplication(), asset, 0.5f)
+                        runCatching {
+                            val activeClip = proj.clips.firstOrNull {
+                                it.kind == TrackKind.VIDEO && _playheadSec.value in it.startTime..it.endTime
+                            } ?: proj.clips.firstOrNull { it.kind == TrackKind.VIDEO }
+                            val asset = proj.mediaAssets.firstOrNull { it.id == activeClip?.assetId }
+                            val bmp = VideoExporter.loadFrameBitmap(getApplication(), asset, 0.5f)
+                            if (bmp != null) {
+                                val out = ByteArrayOutputStream()
+                                bmp.compress(Bitmap.CompressFormat.JPEG, 75, out)
+                                bmp.recycle()
+                                out.toByteArray()
+                            } else null
+                        }.getOrNull()
                     }
                 } else null
-                val cues = aiService.generateCaptions(
-                    sourceText = sourceText.trim(),
+
+                val res = SharedAiService.generateCaptions(
+                    context = getApplication(),
+                    keys = keys,
+                    sourceText = effectiveText,
                     languageMode = languageMode,
                     totalDurationSec = proj.totalDurationSec.coerceAtLeast(8f),
-                    frameBitmap = frameBmp
+                    frameBytes = frameBytes
                 )
-                _captionCues.value = cues
-                _aiTaskState.value = AiTaskState.Success("Generated ${cues.size} timecoded captions")
+                when (res) {
+                    is AiResult.Success -> {
+                        lastAiRetryAction = null
+                        _captionCues.value = res.data
+                        _aiTaskState.value = AiTaskState.Success("Generated ${res.data.size} timecoded captions")
+                    }
+                    is AiResult.Error -> {
+                        _aiTaskState.value = AiTaskState.Error(SharedAiService.FRIENDLY_BUSY_MESSAGE)
+                    }
+                }
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "Captions timed out", e)
-                _aiTaskState.value = AiTaskState.Error("Caption generation timed out. Please retry.")
+                _aiTaskState.value = AiTaskState.Error(SharedAiService.FRIENDLY_BUSY_MESSAGE)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Captions failed", e)
-                _aiTaskState.value = AiTaskState.Error(e.localizedMessage ?: "Caption generation failed.")
+                _aiTaskState.value = AiTaskState.Error(SharedAiService.FRIENDLY_BUSY_MESSAGE)
             }
         }
     }

@@ -117,6 +117,7 @@ fun AiImageScreen(
     onAddToTimeline: (AiGeneratedImageRecord) -> Unit,
     onShareImage: (AiGeneratedImageRecord) -> Unit,
     onDeleteImage: (AiGeneratedImageRecord) -> Unit,
+    onRetry: () -> Unit = {},
     onDismissError: () -> Unit
 ) {
     BackHandler { onBack() }
@@ -162,7 +163,7 @@ fun AiImageScreen(
                     color = StudioTextPrimary
                 )
                 Text(
-                    text = "Gemini Prompt + Cloudflare Flux",
+                    text = "Smart AI Image Studio",
                     style = MaterialTheme.typography.labelSmall,
                     color = StudioNeon
                 )
@@ -194,7 +195,7 @@ fun AiImageScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = "Add Gemini & Cloudflare keys in Settings first.",
+                            text = "Add your API keys in Settings for faster image generation.",
                             style = MaterialTheme.typography.bodySmall,
                             color = StudioNeon,
                             modifier = Modifier.weight(1f)
@@ -338,13 +339,17 @@ fun AiImageScreen(
                         }
                     }
 
-                    Text("Size", style = MaterialTheme.typography.labelLarge, color = StudioTextSecondary)
+                    Text("Aspect Ratio", style = MaterialTheme.typography.labelLarge, color = StudioTextSecondary)
+                    val availableSizes = remember(attachedImagePath) {
+                        if (!attachedImagePath.isNullOrBlank()) AiImageSize.EDIT_OPTIONS else AiImageSize.GENERATE_OPTIONS
+                    }
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(AiImageSize.entries) { size ->
+                        items(availableSizes, key = { it.name }) { size ->
                             StudioChip(
                                 label = size.label,
                                 selected = selectedSize == size,
-                                onClick = { onSelectSize(size) }
+                                onClick = { onSelectSize(size) },
+                                modifier = Modifier.testTag("ratio_chip_${size.name.lowercase()}")
                             )
                         }
                     }
@@ -428,6 +433,13 @@ fun AiImageScreen(
                         if (banner.isKeyIssue) {
                             TextButton(onClick = onOpenSettings) {
                                 Text("Settings", color = StudioNeon)
+                            }
+                        } else if (banner.canRetry) {
+                            TextButton(
+                                onClick = onRetry,
+                                modifier = Modifier.testTag("ai_image_retry_button")
+                            ) {
+                                Text("Retry", color = StudioNeon)
                             }
                         } else {
                             TextButton(onClick = onDismissError) {

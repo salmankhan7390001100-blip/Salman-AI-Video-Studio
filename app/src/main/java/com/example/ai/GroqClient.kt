@@ -42,9 +42,9 @@ object GroqClient {
 
     const val GROQ_WHISPER_MODEL = "whisper-large-v3-turbo"
 
-    private const val CONNECT_TIMEOUT_MS = 12_000
-    private const val READ_TIMEOUT_CHAT_MS = 25_000
-    private const val READ_TIMEOUT_AUDIO_MS = 45_000
+    private const val CONNECT_TIMEOUT_MS = 15_000
+    private const val READ_TIMEOUT_CHAT_MS = 60_000
+    private const val READ_TIMEOUT_AUDIO_MS = 60_000
 
     private const val SYSTEM_INSTRUCTION =
         "You are Salman AI Assistant, a helpful general-purpose AI assistant inside a mobile video editing app. " +

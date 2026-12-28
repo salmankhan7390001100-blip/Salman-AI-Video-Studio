@@ -57,7 +57,7 @@ class PersonalAiUnitTest {
             PersonalAiClient.GEMINI_IMAGE_EDIT_MODELS
         )
         assertEquals("@cf/black-forest-labs/flux-1-schnell", PersonalAiClient.CLOUDFLARE_IMAGE_MODEL)
-        assertEquals(3, AiImageSize.entries.size)
+        assertEquals(8, AiImageSize.entries.size)
         assertEquals(6, AiImageStyle.entries.size)
     }
 

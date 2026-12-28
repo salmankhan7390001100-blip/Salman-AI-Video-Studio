@@ -9,13 +9,15 @@ import com.example.ai.AiImageSize
 import com.example.ai.AiImageStyle
 import com.example.ai.AiKeyStore
 import com.example.ai.AiResult
+import com.example.ai.AiTaskType
 import com.example.ai.AudioRecorderHelper
 import com.example.ai.ChatTurn
-import com.example.ai.GroqClient
 import com.example.ai.ImageLoadResult
 import com.example.ai.ImageUploadHelper
 import com.example.ai.PersonalAiClient
+import com.example.ai.ProviderTestLabel
 import com.example.ai.SavedAiKeys
+import com.example.ai.SharedAiService
 import com.example.data.AiChatMessage
 import com.example.data.AiChatSession
 import com.example.data.AiGeneratedImageRecord
@@ -40,7 +42,8 @@ sealed interface ConnectionTestState {
 
 data class AiErrorBanner(
     val message: String,
-    val isKeyIssue: Boolean = false
+    val isKeyIssue: Boolean = false,
+    val canRetry: Boolean = false
 )
 
 class PersonalAiViewModel(application: Application) : AndroidViewModel(application) {
@@ -92,9 +95,17 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
     private val _transcribedDraftText = MutableStateFlow<String?>(null)
     val transcribedDraftText: StateFlow<String?> = _transcribedDraftText.asStateFlow()
 
+    // Remember last failed chat payload for Retry button
+    private var lastFailedChatPrompt: String? = null
+    private var lastFailedChatImagePath: String? = null
+    private var lastFailedChatSessionId: String? = null
+
     // AI Image state
     private val _selectedSize = MutableStateFlow(AiImageSize.SHORT_9_16)
     val selectedSize: StateFlow<AiImageSize> = _selectedSize.asStateFlow()
+
+    private val _selectedEditSize = MutableStateFlow(AiImageSize.ORIGINAL)
+    val selectedEditSize: StateFlow<AiImageSize> = _selectedEditSize.asStateFlow()
 
     private val _selectedStyle = MutableStateFlow(AiImageStyle.REAL_PHOTO)
     val selectedStyle: StateFlow<AiImageStyle> = _selectedStyle.asStateFlow()
@@ -122,6 +133,8 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
 
     private val _actionMessage = MutableStateFlow<String?>(null)
     val actionMessage: StateFlow<String?> = _actionMessage.asStateFlow()
+
+    private var lastFailedImagePrompt: String? = null
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
@@ -158,6 +171,13 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
         _imageError.value = null
     }
 
+    private fun mapTestLabel(label: ProviderTestLabel): ConnectionTestState = when (label) {
+        ProviderTestLabel.WORKING -> ConnectionTestState.Connected
+        ProviderTestLabel.KEY_MISSING,
+        ProviderTestLabel.KEY_WRONG,
+        ProviderTestLabel.SERVER_BUSY -> ConnectionTestState.Failed(label.text)
+    }
+
     // --- API Key Settings ---
     fun saveGeminiKey(apiKey: String) {
         val trimmed = apiKey.trim()
@@ -165,6 +185,7 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
         if (ok) {
             _keys.value = _keys.value.copy(geminiApiKey = trimmed)
             _geminiTestState.value = ConnectionTestState.Idle
+            SharedAiService.resetCooldown(com.example.ai.AiProvider.GEMINI)
             _settingsNotice.value = if (trimmed.isEmpty()) "Gemini key removed" else "Gemini key saved on this phone"
         } else {
             _settingsNotice.value = "Could not save key safely on this device"
@@ -178,11 +199,8 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
         }
         viewModelScope.launch {
             _geminiTestState.value = ConnectionTestState.Testing
-            val res = PersonalAiClient.testGeminiConnection(getApplication(), keyToUse)
-            _geminiTestState.value = when (res) {
-                is AiResult.Success -> ConnectionTestState.Connected
-                is AiResult.Error -> ConnectionTestState.Failed(res.message)
-            }
+            val label = SharedAiService.testGemini(getApplication(), keyToUse)
+            _geminiTestState.value = mapTestLabel(label)
         }
     }
 
@@ -196,6 +214,7 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
                 cloudflareApiToken = cleanToken
             )
             _cloudflareTestState.value = ConnectionTestState.Idle
+            SharedAiService.resetCooldown(com.example.ai.AiProvider.CLOUDFLARE)
             _settingsNotice.value = if (cleanId.isEmpty() && cleanToken.isEmpty()) {
                 "Cloudflare keys removed"
             } else {
@@ -216,11 +235,8 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
         }
         viewModelScope.launch {
             _cloudflareTestState.value = ConnectionTestState.Testing
-            val res = PersonalAiClient.testCloudflareConnection(getApplication(), idToUse, tokenToUse)
-            _cloudflareTestState.value = when (res) {
-                is AiResult.Success -> ConnectionTestState.Connected
-                is AiResult.Error -> ConnectionTestState.Failed(res.message)
-            }
+            val label = SharedAiService.testCloudflare(getApplication(), idToUse, tokenToUse)
+            _cloudflareTestState.value = mapTestLabel(label)
         }
     }
 
@@ -230,6 +246,7 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
         if (ok) {
             _keys.value = _keys.value.copy(groqApiKey = trimmed)
             _groqTestState.value = ConnectionTestState.Idle
+            SharedAiService.resetCooldown(com.example.ai.AiProvider.GROQ)
             _settingsNotice.value = if (trimmed.isEmpty()) "Groq API key removed" else "Groq API key saved on this phone"
         } else {
             _settingsNotice.value = "Could not save Groq API key safely on this device"
@@ -243,11 +260,8 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
         }
         viewModelScope.launch {
             _groqTestState.value = ConnectionTestState.Testing
-            val res = GroqClient.testConnection(getApplication(), keyToUse)
-            _groqTestState.value = when (res) {
-                is AiResult.Success -> ConnectionTestState.Connected
-                is AiResult.Error -> ConnectionTestState.Failed(res.message)
-            }
+            val label = SharedAiService.testGroq(getApplication(), keyToUse)
+            _groqTestState.value = mapTestLabel(label)
         }
     }
 
@@ -332,17 +346,17 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
             val recordedFile = audioRecorder.stopRecording()
             _isRecordingVoice.value = false
             if (recordedFile == null) {
-                _chatError.value = AiErrorBanner("No audio recorded. Hold on a moment while speaking, then tap stop.")
+                _chatError.value = AiErrorBanner("No audio recorded. Speak briefly, then tap stop.")
                 return
             }
-            val groqKey = _keys.value.groqApiKey
+            val savedKeys = _keys.value
             viewModelScope.launch {
                 _isTranscribingVoice.value = true
                 _chatError.value = null
                 try {
-                    val res = GroqClient.transcribeAudio(
+                    val res = SharedAiService.runTranscribe(
                         context = getApplication(),
-                        apiKey = groqKey,
+                        keys = savedKeys,
                         audioFile = recordedFile
                     )
                     when (res) {
@@ -350,8 +364,8 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
                             _transcribedDraftText.value = res.data
                         }
                         is AiResult.Error -> {
-                            Log.e(TAG, "Groq voice transcription failed: ${res.message}")
-                            _chatError.value = AiErrorBanner(res.message, res.isKeyIssue)
+                            Log.w(TAG, "Voice transcription unavailable across providers")
+                            _chatError.value = AiErrorBanner(res.message, canRetry = false)
                         }
                     }
                 } finally {
@@ -364,9 +378,9 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
             return
         }
 
-        if (!_keys.value.hasGroqKey) {
+        if (!_keys.value.hasGroqKey && !_keys.value.hasCloudflareKeys) {
             _chatError.value = AiErrorBanner(
-                message = "Groq API Key missing. Add it in Settings to use voice input.",
+                message = "Add a Groq or Cloudflare key in Settings to use voice input.",
                 isKeyIssue = true
             )
             return
@@ -382,13 +396,19 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    fun retryLastChatMessage() {
+        val prompt = lastFailedChatPrompt ?: return
+        val imagePath = lastFailedChatImagePath
+        val sessionId = lastFailedChatSessionId ?: _activeSessionId.value ?: return
+        if (_isChatSending.value) return
+        dispatchChatTask(prompt = prompt, attachedPath = imagePath, sessionId = sessionId, appendUserMessage = false)
+    }
+
     fun sendChatMessage(rawText: String) {
         val attachedPath = _pendingChatImagePath.value
         val text = rawText.trim()
         if ((text.isEmpty() && attachedPath.isNullOrBlank()) || _isChatSending.value) return
 
-        val savedKeys = _keys.value
-        _chatError.value = null
         val displayText = text.ifEmpty { "Describe this image." }
         val sessionId = _activeSessionId.value ?: run {
             val fresh = AiChatSession(title = "New Chat")
@@ -397,54 +417,79 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
             fresh.id
         }
 
-        val currentSession = _chatSessions.value.firstOrNull { it.id == sessionId } ?: return
-        val historyTurns = currentSession.messages.map { ChatTurn(it.role, it.text) }
-        val userMsg = AiChatMessage(
-            role = "user",
-            text = displayText,
-            isRtl = containsUrduOrArabic(displayText),
-            imagePath = attachedPath
-        )
-        val newTitle = if (currentSession.messages.isEmpty()) {
-            displayText.replace('\n', ' ').take(32).ifBlank { "New Chat" }
-        } else currentSession.title
-
         if (attachedPath != null) {
             _pendingChatImagePath.value = null
         }
 
-        updateSession(sessionId) { s ->
-            s.copy(
-                title = newTitle,
-                messages = s.messages + userMsg,
-                updatedAt = System.currentTimeMillis()
-            )
+        dispatchChatTask(
+            prompt = displayText,
+            attachedPath = attachedPath,
+            sessionId = sessionId,
+            appendUserMessage = true
+        )
+    }
+
+    private fun dispatchChatTask(
+        prompt: String,
+        attachedPath: String?,
+        sessionId: String,
+        appendUserMessage: Boolean
+    ) {
+        val savedKeys = _keys.value
+        val currentSession = _chatSessions.value.firstOrNull { it.id == sessionId } ?: return
+        val historyTurns = if (appendUserMessage) {
+            currentSession.messages.map { ChatTurn(it.role, it.text) }
+        } else {
+            currentSession.messages.dropLast(1).map { ChatTurn(it.role, it.text) }
         }
 
-        val intent = PersonalAiClient.classifyChatIntent(text, hasImage = !attachedPath.isNullOrBlank())
+        _chatError.value = null
+        if (appendUserMessage) {
+            val userMsg = AiChatMessage(
+                role = "user",
+                text = prompt,
+                isRtl = containsUrduOrArabic(prompt),
+                imagePath = attachedPath
+            )
+            val newTitle = if (currentSession.messages.isEmpty()) {
+                prompt.replace('\n', ' ').take(32).ifBlank { "New Chat" }
+            } else currentSession.title
+
+            updateSession(sessionId) { s ->
+                s.copy(
+                    title = newTitle,
+                    messages = s.messages + userMsg,
+                    updatedAt = System.currentTimeMillis()
+                )
+            }
+        }
+
+        val intent = PersonalAiClient.classifyChatIntent(prompt, hasImage = !attachedPath.isNullOrBlank())
 
         viewModelScope.launch {
             _isChatSending.value = true
             when (intent) {
                 PersonalAiClient.ChatIntent.IMAGE_EDIT -> {
-                    // Image editing order: Gemini first, then Cloudflare. NEVER send editing requests to Groq.
                     val imageBytes = if (!attachedPath.isNullOrBlank()) {
                         withContext(Dispatchers.IO) {
-                            runCatching { File(attachedPath).readBytes() }.getOrNull()
+                            runCatching { File(attachedPath).readBytes() }.getOrDefault(ByteArray(0))
                         }
-                    } else null
-                    val imgResult = editImageWithFallback(
-                        userPrompt = displayText,
+                    } else ByteArray(0)
+                    val imgResult = SharedAiService.runImageEdit(
+                        context = getApplication(),
+                        keys = savedKeys,
+                        prompt = prompt,
                         style = AiImageStyle.REAL_PHOTO,
-                        size = null,
-                        imageBytes = imageBytes ?: ByteArray(0),
-                        savedKeys = savedKeys,
+                        size = AiImageSize.ORIGINAL,
+                        inputImageBytes = imageBytes,
+                        mimeType = "image/jpeg",
                         inChat = true
                     )
                     _isChatSending.value = false
                     when (imgResult) {
                         is AiResult.Success -> {
-                            val payload = imgResult.data
+                            lastFailedChatPrompt = null
+                            val (payload, _) = imgResult.data
                             val imgId = UUID.randomUUID().toString()
                             val savedFile = withContext(Dispatchers.IO) {
                                 historyStore.saveImageFile(imgId, payload.bytes, payload.extension)
@@ -463,21 +508,26 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
                             }
                         }
                         is AiResult.Error -> {
-                            _chatError.value = AiErrorBanner(imgResult.message, imgResult.isKeyIssue)
+                            lastFailedChatPrompt = prompt
+                            lastFailedChatImagePath = attachedPath
+                            lastFailedChatSessionId = sessionId
+                            _chatError.value = AiErrorBanner(SharedAiService.FRIENDLY_BUSY_MESSAGE, canRetry = true)
                         }
                     }
                 }
                 PersonalAiClient.ChatIntent.IMAGE_GENERATE -> {
-                    // Text-to-image order: Cloudflare first, then Pollinations.
-                    val imgResult = generateTextImageWithFallback(
-                        englishPrompt = displayText,
-                        size = AiImageSize.SQUARE_1_1,
-                        savedKeys = savedKeys
+                    val imgResult = SharedAiService.runImageGenerate(
+                        context = getApplication(),
+                        keys = savedKeys,
+                        prompt = prompt,
+                        style = AiImageStyle.REAL_PHOTO,
+                        size = AiImageSize.SQUARE_1_1
                     )
                     _isChatSending.value = false
                     when (imgResult) {
                         is AiResult.Success -> {
-                            val payload = imgResult.data
+                            lastFailedChatPrompt = null
+                            val (payload, _) = imgResult.data
                             val imgId = UUID.randomUUID().toString()
                             val savedFile = withContext(Dispatchers.IO) {
                                 historyStore.saveImageFile(imgId, payload.bytes, payload.extension)
@@ -496,33 +546,39 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
                             }
                         }
                         is AiResult.Error -> {
-                            _chatError.value = AiErrorBanner(imgResult.message, imgResult.isKeyIssue)
+                            lastFailedChatPrompt = prompt
+                            lastFailedChatImagePath = attachedPath
+                            lastFailedChatSessionId = sessionId
+                            _chatError.value = AiErrorBanner(SharedAiService.FRIENDLY_BUSY_MESSAGE, canRetry = true)
                         }
                     }
                 }
                 PersonalAiClient.ChatIntent.TEXT_CHAT -> {
                     val result = if (!attachedPath.isNullOrBlank()) {
-                        // Chat with image question order: Groq first, then Gemini.
                         val imageBytes = withContext(Dispatchers.IO) {
                             runCatching { File(attachedPath).readBytes() }.getOrDefault(ByteArray(0))
                         }
-                        sendVisionChatWithFallback(
+                        SharedAiService.runVision(
+                            context = getApplication(),
+                            keys = savedKeys,
                             history = historyTurns,
-                            userMessage = displayText,
+                            question = prompt,
                             imageBytes = imageBytes,
-                            savedKeys = savedKeys
+                            mimeType = "image/jpeg"
                         )
                     } else {
-                        // Chat text order: Groq first, then Cloudflare, then Gemini.
-                        sendTextChatWithFallback(
+                        SharedAiService.runTextTask(
+                            context = getApplication(),
+                            taskType = AiTaskType.CHAT,
+                            keys = savedKeys,
                             history = historyTurns,
-                            userMessage = text,
-                            savedKeys = savedKeys
+                            prompt = prompt
                         )
                     }
                     _isChatSending.value = false
                     when (result) {
                         is AiResult.Success -> {
+                            lastFailedChatPrompt = null
                             val reply = AiChatMessage(
                                 role = "model",
                                 text = result.data,
@@ -536,225 +592,15 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
                             }
                         }
                         is AiResult.Error -> {
-                            _chatError.value = AiErrorBanner(result.message, result.isKeyIssue)
+                            lastFailedChatPrompt = prompt
+                            lastFailedChatImagePath = attachedPath
+                            lastFailedChatSessionId = sessionId
+                            _chatError.value = AiErrorBanner(SharedAiService.FRIENDLY_BUSY_MESSAGE, canRetry = true)
                         }
                     }
                 }
             }
         }
-    }
-
-    private suspend fun sendTextChatWithFallback(
-        history: List<ChatTurn>,
-        userMessage: String,
-        savedKeys: SavedAiKeys
-    ): AiResult<String> {
-        var lastError: AiResult.Error? = null
-
-        // 1. Groq
-        if (savedKeys.hasGroqKey) {
-            val res = GroqClient.sendChat(
-                context = getApplication(),
-                apiKey = savedKeys.groqApiKey,
-                history = history,
-                userMessage = userMessage
-            )
-            if (res is AiResult.Success) return res
-            lastError = res as AiResult.Error
-            Log.w(TAG, "Chat text provider Groq failed: ${lastError.message}")
-        } else {
-            Log.w(TAG, "Chat text provider Groq skipped: no key")
-        }
-
-        // 2. Cloudflare
-        if (savedKeys.hasCloudflareKeys) {
-            val res = PersonalAiClient.sendCloudflareChat(
-                context = getApplication(),
-                accountId = savedKeys.cloudflareAccountId,
-                apiToken = savedKeys.cloudflareApiToken,
-                history = history,
-                userMessage = userMessage
-            )
-            if (res is AiResult.Success) return res
-            lastError = res as AiResult.Error
-            Log.w(TAG, "Chat text provider Cloudflare failed: ${lastError.message}")
-        } else {
-            Log.w(TAG, "Chat text provider Cloudflare skipped: no keys")
-        }
-
-        // 3. Gemini
-        if (savedKeys.hasGeminiKey) {
-            val res = PersonalAiClient.sendGeminiChat(
-                context = getApplication(),
-                apiKey = savedKeys.geminiApiKey,
-                history = history,
-                userMessage = userMessage
-            )
-            if (res is AiResult.Success) return res
-            lastError = res as AiResult.Error
-            Log.w(TAG, "Chat text provider Gemini failed: ${lastError.message}")
-        } else {
-            Log.w(TAG, "Chat text provider Gemini skipped: no key")
-        }
-
-        val hasAnyKey = savedKeys.hasGroqKey || savedKeys.hasCloudflareKeys || savedKeys.hasGeminiKey
-        return if (!hasAnyKey) {
-            AiResult.Error("No AI API key found. Add Groq, Cloudflare, or Gemini key in Settings.", isKeyIssue = true)
-        } else {
-            lastError ?: AiResult.Error("All AI chat providers failed. Please check your keys and internet.")
-        }
-    }
-
-    private suspend fun sendVisionChatWithFallback(
-        history: List<ChatTurn>,
-        userMessage: String,
-        imageBytes: ByteArray,
-        savedKeys: SavedAiKeys
-    ): AiResult<String> {
-        var lastError: AiResult.Error? = null
-
-        // 1. Groq Vision
-        if (savedKeys.hasGroqKey) {
-            val res = GroqClient.sendVisionChat(
-                context = getApplication(),
-                apiKey = savedKeys.groqApiKey,
-                history = history,
-                userMessage = userMessage,
-                imageBytes = imageBytes,
-                imageMimeType = "image/jpeg"
-            )
-            if (res is AiResult.Success) return res
-            lastError = res as AiResult.Error
-            Log.w(TAG, "Vision provider Groq failed: ${lastError.message}")
-        } else {
-            Log.w(TAG, "Vision provider Groq skipped: no key")
-        }
-
-        // 2. Gemini Vision
-        if (savedKeys.hasGeminiKey) {
-            val res = PersonalAiClient.sendGeminiChatWithImage(
-                context = getApplication(),
-                apiKey = savedKeys.geminiApiKey,
-                history = history,
-                userMessage = userMessage,
-                imageBytes = imageBytes,
-                imageMimeType = "image/jpeg"
-            )
-            if (res is AiResult.Success) return res
-            lastError = res as AiResult.Error
-            Log.w(TAG, "Vision provider Gemini failed: ${lastError.message}")
-        } else {
-            Log.w(TAG, "Vision provider Gemini skipped: no key")
-        }
-
-        val hasAnyKey = savedKeys.hasGroqKey || savedKeys.hasGeminiKey
-        return if (!hasAnyKey) {
-            AiResult.Error("Add a Groq or Gemini API key in Settings to ask about images.", isKeyIssue = true)
-        } else {
-            lastError ?: AiResult.Error("All vision providers failed. Please check your keys and internet.")
-        }
-    }
-
-    private suspend fun editImageWithFallback(
-        userPrompt: String,
-        style: AiImageStyle,
-        size: AiImageSize?,
-        imageBytes: ByteArray,
-        savedKeys: SavedAiKeys,
-        inChat: Boolean
-    ): AiResult<com.example.ai.GeneratedImagePayload> {
-        var lastError: AiResult.Error? = null
-
-        // 1. Gemini (Groq cannot edit images; never send editing requests to Groq.)
-        if (savedKeys.hasGeminiKey) {
-            val res = if (inChat || size == null) {
-                PersonalAiClient.generateOrEditImageInChat(
-                    context = getApplication(),
-                    apiKey = savedKeys.geminiApiKey,
-                    userPrompt = userPrompt,
-                    imageBytes = imageBytes,
-                    imageMimeType = "image/jpeg"
-                )
-            } else {
-                PersonalAiClient.editImageWithGemini(
-                    context = getApplication(),
-                    apiKey = savedKeys.geminiApiKey,
-                    userPrompt = userPrompt,
-                    style = style,
-                    size = size,
-                    imageBytes = imageBytes,
-                    imageMimeType = "image/jpeg"
-                )
-            }
-            if (res is AiResult.Success) return res
-            lastError = res as AiResult.Error
-            Log.w(TAG, "Image edit provider Gemini failed: ${lastError.message}")
-        } else {
-            Log.w(TAG, "Image edit provider Gemini skipped: no key")
-        }
-
-        // 2. Cloudflare img2img
-        if (savedKeys.hasCloudflareKeys) {
-            val res = PersonalAiClient.editImageWithCloudflare(
-                context = getApplication(),
-                accountId = savedKeys.cloudflareAccountId,
-                apiToken = savedKeys.cloudflareApiToken,
-                userPrompt = userPrompt,
-                style = style,
-                size = size,
-                imageBytes = imageBytes
-            )
-            if (res is AiResult.Success) return res
-            lastError = res as AiResult.Error
-            Log.w(TAG, "Image edit provider Cloudflare failed: ${lastError.message}")
-        } else {
-            Log.w(TAG, "Image edit provider Cloudflare skipped: no keys")
-        }
-
-        val hasAnyKey = savedKeys.hasGeminiKey || savedKeys.hasCloudflareKeys
-        return if (!hasAnyKey) {
-            AiResult.Error("Add a Gemini or Cloudflare key in Settings to edit images.", isKeyIssue = true)
-        } else {
-            lastError ?: AiResult.Error("Image editing failed on all providers.")
-        }
-    }
-
-    private suspend fun generateTextImageWithFallback(
-        englishPrompt: String,
-        size: AiImageSize,
-        savedKeys: SavedAiKeys
-    ): AiResult<com.example.ai.GeneratedImagePayload> {
-        var lastError: AiResult.Error? = null
-
-        // 1. Cloudflare Flux
-        if (savedKeys.hasCloudflareKeys) {
-            val res = PersonalAiClient.generateCloudflareImage(
-                context = getApplication(),
-                accountId = savedKeys.cloudflareAccountId,
-                apiToken = savedKeys.cloudflareApiToken,
-                englishPrompt = englishPrompt,
-                size = size
-            )
-            if (res is AiResult.Success) return res
-            lastError = res as AiResult.Error
-            Log.w(TAG, "Text-to-image provider Cloudflare failed: ${lastError.message}")
-        } else {
-            Log.w(TAG, "Text-to-image provider Cloudflare skipped: no keys")
-        }
-
-        // 2. Pollinations (no API key required)
-        val pollRes = PersonalAiClient.generatePollinationsImage(
-            context = getApplication(),
-            englishPrompt = englishPrompt,
-            size = size
-        )
-        if (pollRes is AiResult.Success) return pollRes
-        val pollErr = pollRes as AiResult.Error
-        Log.w(TAG, "Text-to-image provider Pollinations failed: ${pollErr.message}")
-
-        return pollErr.takeIf { it.message.isNotBlank() }
-            ?: lastError
-            ?: AiResult.Error("Image generation failed on all providers.")
     }
 
     override fun onCleared() {
@@ -793,16 +639,19 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     private fun persistChats(sessions: List<AiChatSession>) {
-        // Skip storing empty brand-new placeholder chats beyond the active one
         val toSave = sessions.filter { it.messages.isNotEmpty() }
         viewModelScope.launch(Dispatchers.IO) {
             historyStore.saveChatSessions(toSave)
         }
     }
 
-    // --- AI Image Generator ---
+    // --- AI Image Generator & Editor ---
     fun selectSize(size: AiImageSize) {
-        _selectedSize.value = size
+        if (_pendingEditImagePath.value != null) {
+            _selectedEditSize.value = size
+        } else {
+            _selectedSize.value = size
+        }
     }
 
     fun selectStyle(style: AiImageStyle) {
@@ -828,6 +677,7 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
             ) {
                 is ImageLoadResult.Success -> {
                     _pendingEditImagePath.value = result.image.file.absolutePath
+                    _selectedEditSize.value = AiImageSize.ORIGINAL
                 }
                 is ImageLoadResult.Error -> {
                     _imageError.value = AiErrorBanner(result.message)
@@ -841,6 +691,11 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
         _pendingEditImagePath.value = null
     }
 
+    fun retryLastImageTask() {
+        val prompt = lastFailedImagePrompt ?: return
+        generateImage(prompt)
+    }
+
     fun generateImage(rawDescription: String) {
         val description = rawDescription.trim()
         if (description.isEmpty()) {
@@ -850,30 +705,33 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
         if (_isGeneratingImage.value) return
 
         val savedKeys = _keys.value
-        val size = _selectedSize.value
         val style = _selectedStyle.value
-        _imageError.value = null
-
-        // If the user attached their own image, edit via Gemini -> Cloudflare (never Groq).
         val editPath = _pendingEditImagePath.value
+        _imageError.value = null
+        lastFailedImagePrompt = description
+
         if (!editPath.isNullOrBlank()) {
+            val editSize = _selectedEditSize.value
             viewModelScope.launch {
                 _isGeneratingImage.value = true
                 _imageProgressStep.value = "Editing your image..."
                 val imageBytes = withContext(Dispatchers.IO) {
                     runCatching { File(editPath).readBytes() }.getOrDefault(ByteArray(0))
                 }
-                val editResult = editImageWithFallback(
-                    userPrompt = description,
+                val editResult = SharedAiService.runImageEdit(
+                    context = getApplication(),
+                    keys = savedKeys,
+                    prompt = description,
                     style = style,
-                    size = size,
-                    imageBytes = imageBytes,
-                    savedKeys = savedKeys,
+                    size = editSize,
+                    inputImageBytes = imageBytes,
+                    mimeType = "image/jpeg",
                     inChat = false
                 )
                 when (editResult) {
                     is AiResult.Success -> {
-                        val payload = editResult.data
+                        lastFailedImagePrompt = null
+                        val (payload, dims) = editResult.data
                         val recordId = UUID.randomUUID().toString()
                         val file = withContext(Dispatchers.IO) {
                             historyStore.saveImageFile(recordId, payload.bytes, payload.extension)
@@ -883,9 +741,9 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
                             originalPrompt = description,
                             expandedPrompt = "Edited image: $description (${style.label})",
                             styleLabel = "${style.label} Edit",
-                            sizeLabel = size.label,
-                            width = size.width,
-                            height = size.height,
+                            sizeLabel = editSize.label,
+                            width = dims.first,
+                            height = dims.second,
                             filePath = file.absolutePath,
                             mimeType = payload.mimeType
                         )
@@ -896,7 +754,7 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
                         _actionMessage.value = "Image edited successfully"
                     }
                     is AiResult.Error -> {
-                        _imageError.value = AiErrorBanner(editResult.message, editResult.isKeyIssue)
+                        _imageError.value = AiErrorBanner(SharedAiService.FRIENDLY_BUSY_MESSAGE, canRetry = true)
                     }
                 }
                 _isGeneratingImage.value = false
@@ -905,41 +763,23 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
             return
         }
 
-        // Text-to-image order: Cloudflare first, then Pollinations.
-        // Optionally expand prompt with Gemini if key is present; otherwise silently use direct prompt.
+        val size = _selectedSize.value
         viewModelScope.launch {
             _isGeneratingImage.value = true
-            _imageProgressStep.value = "Preparing prompt..."
+            _imageProgressStep.value = "Creating your ${size.shortLabel} image..."
 
-            val englishPrompt = if (savedKeys.hasGeminiKey) {
-                val promptResult = PersonalAiClient.expandImagePromptWithGemini(
-                    context = getApplication(),
-                    apiKey = savedKeys.geminiApiKey,
-                    userDescription = description,
-                    style = style
-                )
-                when (promptResult) {
-                    is AiResult.Success -> promptResult.data
-                    is AiResult.Error -> {
-                        Log.w(TAG, "Prompt expansion skipped after Gemini failure: ${promptResult.message}")
-                        "$description, ${style.promptHint}"
-                    }
-                }
-            } else {
-                Log.w(TAG, "Prompt expansion skipped: no Gemini key")
-                "$description, ${style.promptHint}"
-            }
-
-            _imageProgressStep.value = "Generating ${size.shortLabel} ${style.label} image..."
-            val imageResult = generateTextImageWithFallback(
-                englishPrompt = englishPrompt,
-                size = size,
-                savedKeys = savedKeys
+            val imageResult = SharedAiService.runImageGenerate(
+                context = getApplication(),
+                keys = savedKeys,
+                prompt = description,
+                style = style,
+                size = size
             )
 
             when (imageResult) {
                 is AiResult.Success -> {
-                    val payload = imageResult.data
+                    lastFailedImagePrompt = null
+                    val (payload, usedPrompt) = imageResult.data
                     val recordId = UUID.randomUUID().toString()
                     val file = withContext(Dispatchers.IO) {
                         historyStore.saveImageFile(recordId, payload.bytes, payload.extension)
@@ -947,7 +787,7 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
                     val record = AiGeneratedImageRecord(
                         id = recordId,
                         originalPrompt = description,
-                        expandedPrompt = englishPrompt,
+                        expandedPrompt = usedPrompt,
                         styleLabel = style.label,
                         sizeLabel = size.label,
                         width = size.width,
@@ -962,7 +802,7 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
                     _actionMessage.value = "Image created successfully"
                 }
                 is AiResult.Error -> {
-                    _imageError.value = AiErrorBanner(imageResult.message, imageResult.isKeyIssue)
+                    _imageError.value = AiErrorBanner(SharedAiService.FRIENDLY_BUSY_MESSAGE, canRetry = true)
                 }
             }
 

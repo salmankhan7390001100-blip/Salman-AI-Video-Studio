@@ -79,6 +79,7 @@ fun SalmanStudioApp(
     val aiTaskState by viewModel.aiTaskState.collectAsStateWithLifecycle()
     val autoEditPlan by viewModel.autoEditPlan.collectAsStateWithLifecycle()
     val scriptScenes by viewModel.scriptScenes.collectAsStateWithLifecycle()
+    val scriptSceneAssets by viewModel.scriptSceneAssets.collectAsStateWithLifecycle()
     val captionCues by viewModel.captionCues.collectAsStateWithLifecycle()
 
     val showExportSheet by viewModel.showExportSheet.collectAsStateWithLifecycle()
@@ -103,6 +104,7 @@ fun SalmanStudioApp(
     val isTranscribingVoice by personalAiViewModel.isTranscribingVoice.collectAsStateWithLifecycle()
     val transcribedDraftText by personalAiViewModel.transcribedDraftText.collectAsStateWithLifecycle()
     val selectedImageSize by personalAiViewModel.selectedSize.collectAsStateWithLifecycle()
+    val selectedEditSize by personalAiViewModel.selectedEditSize.collectAsStateWithLifecycle()
     val selectedImageStyle by personalAiViewModel.selectedStyle.collectAsStateWithLifecycle()
     val isGeneratingImage by personalAiViewModel.isGeneratingImage.collectAsStateWithLifecycle()
     val imageProgressStep by personalAiViewModel.imageProgressStep.collectAsStateWithLifecycle()
@@ -254,6 +256,7 @@ fun SalmanStudioApp(
                         aiTaskState = aiTaskState,
                         autoEditPlan = autoEditPlan,
                         scriptScenes = scriptScenes,
+                        scriptSceneAssets = scriptSceneAssets,
                         captionCues = captionCues,
                         onBack = viewModel::navigateBack,
                         onSelectTab = viewModel::selectAiTab,
@@ -261,9 +264,11 @@ fun SalmanStudioApp(
                         onToggleDecision = viewModel::toggleDecisionAccepted,
                         onApplyAutoEdit = viewModel::applyAutoEditPlan,
                         onRunScript = viewModel::runScriptToVideo,
+                        onGenerateSceneImages = viewModel::generateImagesForScriptScenes,
                         onApplyScript = viewModel::applyScriptScenes,
                         onRunCaptions = viewModel::runCaptionGenerator,
-                        onApplyCaptions = viewModel::applyCaptionCues
+                        onApplyCaptions = viewModel::applyCaptionCues,
+                        onRetry = viewModel::retryLastAiTask
                     )
                 }
 
@@ -293,13 +298,14 @@ fun SalmanStudioApp(
                         onDeleteSession = personalAiViewModel::deleteChatSession,
                         onSendMessage = personalAiViewModel::sendChatMessage,
                         onSaveImage = personalAiViewModel::saveChatImageToGallery,
+                        onRetry = personalAiViewModel::retryLastChatMessage,
                         onDismissError = personalAiViewModel::clearChatError
                     )
                 }
 
                 StudioScreen.AI_IMAGE -> {
                     AiImageScreen(
-                        selectedSize = selectedImageSize,
+                        selectedSize = if (pendingEditImagePath != null) selectedEditSize else selectedImageSize,
                         selectedStyle = selectedImageStyle,
                         isGenerating = isGeneratingImage,
                         progressStep = imageProgressStep,
@@ -330,6 +336,7 @@ fun SalmanStudioApp(
                         },
                         onShareImage = personalAiViewModel::shareImage,
                         onDeleteImage = personalAiViewModel::deleteGeneratedImage,
+                        onRetry = personalAiViewModel::retryLastImageTask,
                         onDismissError = personalAiViewModel::clearImageError
                     )
                 }

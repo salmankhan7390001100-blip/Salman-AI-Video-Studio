@@ -91,9 +91,9 @@ class GroqIntegrationUnitTest {
 
         val pollUrl = PersonalAiClient.buildPollinationsImageUrl("golden sunset mosque", AiImageSize.SHORT_9_16)
         assertTrue(pollUrl.startsWith("https://image.pollinations.ai/prompt/golden%20sunset%20mosque"))
-        assertTrue(pollUrl.contains("width=576"))
-        assertTrue(pollUrl.contains("height=1024"))
-        assertTrue(pollUrl.contains("nologo=true"))
+        assertTrue(pollUrl.contains("width=720"))
+        assertTrue(pollUrl.contains("height=1280"))
+        assertFalse(pollUrl.contains("nologo=true"))
     }
 
     @Test

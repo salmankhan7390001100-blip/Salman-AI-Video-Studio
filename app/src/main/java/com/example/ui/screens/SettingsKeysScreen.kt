@@ -206,6 +206,51 @@ fun SettingsKeysScreen(
                 }
             }
 
+            // Compact provider status summary line
+            item {
+                val workingNames = buildList {
+                    if (groqTestState is ConnectionTestState.Connected) add("Groq")
+                    if (cloudflareTestState is ConnectionTestState.Connected) add("Cloudflare")
+                    if (geminiTestState is ConnectionTestState.Connected) add("Gemini")
+                }
+                val summaryText = when {
+                    workingNames.isNotEmpty() -> "Working: ${workingNames.joinToString(", ")}"
+                    else -> {
+                        val saved = buildList {
+                            if (savedKeys.hasGroqKey) add("Groq")
+                            if (savedKeys.hasCloudflareKeys) add("Cloudflare")
+                            if (savedKeys.hasGeminiKey) add("Gemini")
+                        }
+                        if (saved.isEmpty()) "Providers: No keys saved yet"
+                        else "Saved: ${saved.joinToString(", ")} • Tap Test Connection"
+                    }
+                }
+                val statusColor = if (workingNames.isNotEmpty()) StudioSuccess else StudioTextSecondary
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(StudioPanel)
+                        .border(1.dp, StudioBorder, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 12.dp, vertical = 9.dp)
+                        .testTag("providers_status_line"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = if (workingNames.isNotEmpty()) Icons.Rounded.CheckCircle else Icons.Rounded.Cloud,
+                        contentDescription = null,
+                        tint = statusColor,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = summaryText,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = statusColor
+                    )
+                }
+            }
+
             // Section 1: Gemini API Key
             item {
                 Column(
@@ -594,7 +639,7 @@ private fun ConnectionStatusBanner(state: ConnectionTestState) {
             ) {
                 Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = StudioSuccess, modifier = Modifier.size(18.dp))
                 Text(
-                    text = "Connected",
+                    text = "Working",
                     style = MaterialTheme.typography.labelLarge,
                     color = StudioSuccess
                 )

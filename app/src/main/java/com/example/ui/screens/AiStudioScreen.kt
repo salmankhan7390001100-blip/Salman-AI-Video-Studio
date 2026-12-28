@@ -42,6 +42,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -59,9 +60,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ai.AiImageSize
 import com.example.model.AiEditPlan
 import com.example.model.AiEditStyle
 import com.example.model.CaptionCue
+import com.example.model.MediaAsset
 import com.example.model.ScriptScenePlan
 import com.example.model.VideoProject
 import com.example.ui.components.NeonActionButton
@@ -91,6 +94,7 @@ fun AiStudioScreen(
     aiTaskState: AiTaskState,
     autoEditPlan: AiEditPlan?,
     scriptScenes: List<ScriptScenePlan>,
+    scriptSceneAssets: Map<String, MediaAsset> = emptyMap(),
     captionCues: List<CaptionCue>,
     onBack: () -> Unit,
     onSelectTab: (AiToolTab) -> Unit,
@@ -98,9 +102,11 @@ fun AiStudioScreen(
     onToggleDecision: (String) -> Unit,
     onApplyAutoEdit: () -> Unit,
     onRunScript: (String, String, Int) -> Unit,
+    onGenerateSceneImages: (AiImageSize) -> Unit = {},
     onApplyScript: () -> Unit,
     onRunCaptions: (String, String, Boolean) -> Unit,
-    onApplyCaptions: () -> Unit
+    onApplyCaptions: () -> Unit,
+    onRetry: () -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
 
@@ -108,6 +114,7 @@ fun AiStudioScreen(
     var targetDuration by remember { mutableIntStateOf(20) }
     var captionLang by remember { mutableStateOf("Bilingual (EN + UR)") }
     var scriptTopic by remember { mutableStateOf("") }
+    var sceneImageRatio by remember { mutableStateOf(AiImageSize.SHORT_9_16) }
     var dialogueInput by remember { mutableStateOf("") }
     var attachFrame by remember { mutableStateOf(true) }
 
@@ -133,7 +140,7 @@ fun AiStudioScreen(
             Column(modifier = Modifier.weight(1f)) {
                 Text("AI Video Studio", fontFamily = SpaceGroteskFontFamily, fontWeight = FontWeight.Bold, fontSize = 18.sp, color = StudioTextPrimary)
                 Text(
-                    text = "Active project: ${project?.name ?: "Demo"} • Gemini Powered",
+                    text = "Active project: ${project?.name ?: "Demo"} • Smart AI Routing",
                     style = MaterialTheme.typography.labelSmall,
                     color = StudioNeon
                 )
@@ -192,7 +199,18 @@ fun AiStudioScreen(
                         ) {
                             Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = StudioError)
                             Spacer(modifier = Modifier.width(10.dp))
-                            Text(aiTaskState.message, style = MaterialTheme.typography.bodyMedium, color = StudioTextPrimary)
+                            Text(
+                                text = aiTaskState.message,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = StudioTextPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                onClick = onRetry,
+                                modifier = Modifier.testTag("ai_studio_retry_button")
+                            ) {
+                                Text("Retry", color = StudioNeon)
+                            }
                         }
                         is AiTaskState.Success -> Row(
                             modifier = Modifier
@@ -348,20 +366,44 @@ fun AiStudioScreen(
                     }
                     if (scriptScenes.isNotEmpty()) {
                         item {
-                            NeonActionButton(
-                                text = "Build ${scriptScenes.size} Scenes on Timeline",
-                                icon = Icons.Rounded.PlayArrow,
-                                onClick = onApplyScript,
-                                modifier = Modifier.fillMaxWidth()
-                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Scene Image Ratio", style = MaterialTheme.typography.labelLarge, color = StudioTextSecondary)
+                                Row(
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    AiImageSize.GENERATE_OPTIONS.forEach { size ->
+                                        StudioChip(
+                                            label = size.label,
+                                            selected = sceneImageRatio == size,
+                                            onClick = { sceneImageRatio = size },
+                                            accent = StudioAccent
+                                        )
+                                    }
+                                }
+                                NeonActionButton(
+                                    text = if (scriptSceneAssets.isEmpty()) "Generate Scene Images" else "Regenerate Scene Images",
+                                    icon = Icons.Rounded.AutoAwesome,
+                                    onClick = { onGenerateSceneImages(sceneImageRatio) },
+                                    enabled = aiTaskState !is AiTaskState.Loading,
+                                    modifier = Modifier.fillMaxWidth().testTag("generate_scene_images_button")
+                                )
+                                NeonActionButton(
+                                    text = "Build ${scriptScenes.size} Scenes on Timeline",
+                                    icon = Icons.Rounded.PlayArrow,
+                                    onClick = onApplyScript,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
                         }
                         items(scriptScenes, key = { it.id }) { scene ->
+                            val hasImage = scriptSceneAssets.containsKey(scene.id)
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(14.dp))
                                     .background(StudioPanel)
-                                    .border(1.dp, StudioBorder, RoundedCornerShape(14.dp))
+                                    .border(1.dp, if (hasImage) StudioSuccess.copy(alpha = 0.6f) else StudioBorder, RoundedCornerShape(14.dp))
                                     .padding(14.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
@@ -369,7 +411,11 @@ fun AiStudioScreen(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Text("Scene ${scene.sceneNumber}", style = MaterialTheme.typography.titleSmall, color = StudioNeon)
+                                    Text(
+                                        text = if (hasImage) "Scene ${scene.sceneNumber} • Image ready" else "Scene ${scene.sceneNumber}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = if (hasImage) StudioSuccess else StudioNeon
+                                    )
                                     Text(
                                         "${"%.1f".format(scene.duration)}s • ${scene.musicMood}",
                                         fontFamily = JetBrainsMonoFontFamily,

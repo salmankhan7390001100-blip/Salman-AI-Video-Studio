@@ -24,7 +24,11 @@ import kotlin.math.abs
 
 sealed interface AiResult<out T> {
     data class Success<T>(val data: T) : AiResult<T>
-    data class Error(val message: String, val isKeyIssue: Boolean = false) : AiResult<Nothing>
+    data class Error(
+        val message: String,
+        val isKeyIssue: Boolean = false,
+        val statusCode: Int? = null
+    ) : AiResult<Nothing>
 }
 
 data class ChatTurn(
@@ -44,9 +48,21 @@ enum class AiImageSize(
     val width: Int,
     val height: Int
 ) {
-    SHORT_9_16("9:16 Short", "9:16", 576, 1024),
-    LONG_16_9("16:9 Long", "16:9", 1024, 576),
-    SQUARE_1_1("1:1 Square", "1:1", 1024, 1024)
+    SQUARE_1_1("1:1", "1:1", 1024, 1024),
+    PORTRAIT_4_5("4:5", "4:5", 1024, 1280),
+    PORTRAIT_3_4("3:4", "3:4", 960, 1280),
+    SHORT_9_16("9:16", "9:16", 720, 1280),
+    LONG_16_9("16:9", "16:9", 1280, 720),
+    LANDSCAPE_4_3("4:3", "4:3", 1280, 960),
+    LANDSCAPE_3_2("3:2", "3:2", 1280, 853),
+    ORIGINAL("Original", "Original", 1024, 1024);
+
+    companion object {
+        val GENERATE_OPTIONS: List<AiImageSize> = listOf(
+            SQUARE_1_1, PORTRAIT_4_5, PORTRAIT_3_4, SHORT_9_16, LONG_16_9, LANDSCAPE_4_3, LANDSCAPE_3_2
+        )
+        val EDIT_OPTIONS: List<AiImageSize> = listOf(ORIGINAL) + GENERATE_OPTIONS
+    }
 }
 
 enum class AiImageStyle(
@@ -244,9 +260,10 @@ object PersonalAiClient {
         }
     }
 
-    private const val CONNECT_TIMEOUT_MS = 12_000
-    private const val READ_TIMEOUT_GEMINI_MS = 22_000
+    private const val CONNECT_TIMEOUT_MS = 15_000
+    private const val READ_TIMEOUT_GEMINI_MS = 60_000
     private const val READ_TIMEOUT_IMAGE_MS = 60_000
+    private const val READ_TIMEOUT_POLLINATIONS_MS = 90_000
     private const val RETRY_PASS_DELAY_MS = 2_000L
     private const val MAX_FALLBACK_PASSES = 2
 
@@ -286,40 +303,41 @@ object PersonalAiClient {
         val apiDetail = extractErrorMessage(body)
         return when {
             statusCode == 429 || lower.contains("quota") || lower.contains("rate limit") || lower.contains("resource_exhausted") ->
-                AiResult.Error("Daily free limit finished for $provider. Please wait and try again later.")
+                AiResult.Error("Daily free limit finished for $provider. Please wait and try again later.", statusCode = statusCode)
 
             statusCode == 401 ->
-                AiResult.Error("Wrong $provider API key or token. Please check it in Settings.", isKeyIssue = true)
+                AiResult.Error("Wrong $provider API key or token. Please check it in Settings.", isKeyIssue = true, statusCode = statusCode)
 
             statusCode == 403 ->
-                AiResult.Error("$provider key does not have permission. Check your key in Settings.", isKeyIssue = true)
+                AiResult.Error("$provider key does not have permission. Check your key in Settings.", isKeyIssue = true, statusCode = statusCode)
 
             statusCode == 400 && (lower.contains("api_key_invalid") || lower.contains("api key not valid") || lower.contains("invalid api key")) ->
-                AiResult.Error("Wrong Gemini API key. Please check it in Settings.", isKeyIssue = true)
+                AiResult.Error("Wrong Gemini API key. Please check it in Settings.", isKeyIssue = true, statusCode = statusCode)
 
             statusCode == 404 && provider == "Cloudflare" ->
-                AiResult.Error("Wrong Cloudflare Account ID or AI model not available. Check your Account ID.", isKeyIssue = true)
+                AiResult.Error("Wrong Cloudflare Account ID or AI model not available. Check your Account ID.", isKeyIssue = true, statusCode = statusCode)
 
             statusCode == 404 && provider == "Gemini" -> {
                 val detail = apiDetail?.take(180).orEmpty()
                 AiResult.Error(
                     if (detail.isNotBlank()) "Gemini ($statusCode): $detail"
-                    else "Gemini ($statusCode): Model not available for this key."
+                    else "Gemini ($statusCode): Model not available for this key.",
+                    statusCode = statusCode
                 )
             }
 
             statusCode in 500..599 ->
-                AiResult.Error("$provider server is busy ($statusCode). ${apiDetail?.take(120) ?: "Please try again in a moment."}")
+                AiResult.Error("$provider server is busy ($statusCode). ${apiDetail?.take(120) ?: "Please try again in a moment."}", statusCode = statusCode)
 
             statusCode == 400 && lower.contains("safety") ->
-                AiResult.Error("Request was blocked by safety rules. Try describing it differently.")
+                AiResult.Error("Request was blocked by safety rules. Try describing it differently.", statusCode = statusCode)
 
             else -> {
                 val safeMsg = apiDetail?.take(180)
                 if (!safeMsg.isNullOrBlank()) {
-                    AiResult.Error("$provider error ($statusCode): $safeMsg")
+                    AiResult.Error("$provider error ($statusCode): $safeMsg", statusCode = statusCode)
                 } else {
-                    AiResult.Error("$provider request failed (code $statusCode). Please try again.")
+                    AiResult.Error("$provider request failed (code $statusCode). Please try again.", statusCode = statusCode)
                 }
             }
         }
@@ -881,9 +899,10 @@ object PersonalAiClient {
         imageMimeType: String
     ): JSONObject {
         val composition = when (size) {
-            AiImageSize.SHORT_9_16 -> "vertical portrait composition"
-            AiImageSize.LONG_16_9 -> "wide landscape composition"
-            AiImageSize.SQUARE_1_1 -> "balanced square composition"
+            AiImageSize.SHORT_9_16, AiImageSize.PORTRAIT_4_5, AiImageSize.PORTRAIT_3_4 -> "vertical portrait composition (${size.shortLabel})"
+            AiImageSize.LONG_16_9, AiImageSize.LANDSCAPE_4_3, AiImageSize.LANDSCAPE_3_2 -> "wide landscape composition (${size.shortLabel})"
+            AiImageSize.SQUARE_1_1 -> "balanced square composition (1:1)"
+            AiImageSize.ORIGINAL -> "keep the exact original framing and aspect ratio"
         }
         val combinedInstruction =
             "Edit the provided image according to this instruction: $userPrompt. " +
@@ -1277,7 +1296,7 @@ object PersonalAiClient {
     internal fun buildPollinationsImageUrl(englishPrompt: String, size: AiImageSize): String {
         val encoded = URLEncoder.encode(englishPrompt.trim(), Charsets.UTF_8.name())
             .replace("+", "%20")
-        return "$POLLINATIONS_IMAGE_BASE/$encoded?width=${size.width}&height=${size.height}&nologo=true"
+        return "$POLLINATIONS_IMAGE_BASE/$encoded?width=${size.width}&height=${size.height}"
     }
 
     suspend fun generatePollinationsImage(
@@ -1299,7 +1318,7 @@ object PersonalAiClient {
             conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = READ_TIMEOUT_IMAGE_MS
+                readTimeout = READ_TIMEOUT_POLLINATIONS_MS
                 instanceFollowRedirects = true
             }
             val code = conn.responseCode
@@ -1350,9 +1369,9 @@ object PersonalAiClient {
     internal fun buildCloudflareImagePayload(englishPrompt: String, size: AiImageSize): JSONObject {
         val trimmed = englishPrompt.trim()
         val compositionHint = when (size) {
-            AiImageSize.SHORT_9_16 -> "vertical portrait composition"
-            AiImageSize.LONG_16_9 -> "wide landscape composition"
-            AiImageSize.SQUARE_1_1 -> ""
+            AiImageSize.SHORT_9_16, AiImageSize.PORTRAIT_4_5, AiImageSize.PORTRAIT_3_4 -> "vertical portrait composition"
+            AiImageSize.LONG_16_9, AiImageSize.LANDSCAPE_4_3, AiImageSize.LANDSCAPE_3_2 -> "wide landscape composition"
+            AiImageSize.SQUARE_1_1, AiImageSize.ORIGINAL -> ""
         }
         val finalPrompt = if (
             compositionHint.isNotEmpty() &&
