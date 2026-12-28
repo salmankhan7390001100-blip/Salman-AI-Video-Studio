@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Visibility
@@ -78,17 +79,21 @@ import com.example.viewmodel.ConnectionTestState
 
 private const val GOOGLE_AI_STUDIO_URL = "https://aistudio.google.com/apikey"
 private const val CLOUDFLARE_DASHBOARD_URL = "https://dash.cloudflare.com/"
+private const val GROQ_CONSOLE_URL = "https://console.groq.com/keys"
 
 @Composable
 fun SettingsKeysScreen(
     savedKeys: SavedAiKeys,
     geminiTestState: ConnectionTestState,
     cloudflareTestState: ConnectionTestState,
+    groqTestState: ConnectionTestState = ConnectionTestState.Idle,
     onBack: () -> Unit,
     onSaveGeminiKey: (String) -> Unit,
     onTestGemini: (String) -> Unit,
     onSaveCloudflareKeys: (String, String) -> Unit,
-    onTestCloudflare: (String, String) -> Unit
+    onTestCloudflare: (String, String) -> Unit,
+    onSaveGroqKey: (String) -> Unit = {},
+    onTestGroq: (String) -> Unit = {}
 ) {
     BackHandler { onBack() }
 
@@ -96,8 +101,10 @@ fun SettingsKeysScreen(
     var geminiDraft by remember { mutableStateOf(savedKeys.geminiApiKey) }
     var cfAccountDraft by remember { mutableStateOf(savedKeys.cloudflareAccountId) }
     var cfTokenDraft by remember { mutableStateOf(savedKeys.cloudflareApiToken) }
+    var groqDraft by remember { mutableStateOf(savedKeys.groqApiKey) }
     var showGeminiKey by remember { mutableStateOf(false) }
     var showCfToken by remember { mutableStateOf(false) }
+    var showGroqKey by remember { mutableStateOf(false) }
 
     LaunchedEffect(savedKeys.geminiApiKey) {
         if (geminiDraft.isEmpty() && savedKeys.geminiApiKey.isNotEmpty()) {
@@ -110,6 +117,11 @@ fun SettingsKeysScreen(
         }
         if (cfTokenDraft.isEmpty() && savedKeys.cloudflareApiToken.isNotEmpty()) {
             cfTokenDraft = savedKeys.cloudflareApiToken
+        }
+    }
+    LaunchedEffect(savedKeys.groqApiKey) {
+        if (groqDraft.isEmpty() && savedKeys.groqApiKey.isNotEmpty()) {
+            groqDraft = savedKeys.groqApiKey
         }
     }
 
@@ -407,6 +419,105 @@ fun SettingsKeysScreen(
                         text = "Free Key Kaise Lein (Cloudflare Dashboard)",
                         onClick = { openExternalUrl(CLOUDFLARE_DASHBOARD_URL) },
                         modifier = Modifier.testTag("cloudflare_guide_button")
+                    )
+                }
+            }
+
+            // Section 3: Groq API Key
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(StudioPanel)
+                        .border(1.dp, StudioBorder, RoundedCornerShape(18.dp))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(StudioNeon.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = StudioNeon, modifier = Modifier.size(20.dp))
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Groq API Key",
+                                fontFamily = SpaceGroteskFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp,
+                                color = StudioTextPrimary
+                            )
+                            Text(
+                                text = "For fast AI Chat, Vision & Voice input (Whisper)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = StudioTextSecondary
+                            )
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = groqDraft,
+                        onValueChange = { groqDraft = it },
+                        label = { Text("Groq API Key") },
+                        singleLine = true,
+                        visualTransformation = if (showGroqKey) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showGroqKey = !showGroqKey }) {
+                                Icon(
+                                    imageVector = if (showGroqKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    contentDescription = if (showGroqKey) "Hide key" else "Show key",
+                                    tint = StudioTextSecondary
+                                )
+                            }
+                        },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = StudioNeon,
+                            unfocusedBorderColor = StudioBorder,
+                            focusedTextColor = StudioTextPrimary,
+                            unfocusedTextColor = StudioTextPrimary,
+                            focusedLabelColor = StudioNeon,
+                            unfocusedLabelColor = StudioTextMuted
+                        ),
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFontFamily),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("groq_key_input")
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        NeonActionButton(
+                            text = "Save",
+                            icon = Icons.Rounded.Save,
+                            onClick = { onSaveGroqKey(groqDraft) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("save_groq_key_button")
+                        )
+                        SecondaryActionButton(
+                            text = "Test Connection",
+                            isLoading = groqTestState is ConnectionTestState.Testing,
+                            onClick = { onTestGroq(groqDraft) },
+                            modifier = Modifier
+                                .weight(1.2f)
+                                .testTag("test_groq_button")
+                        )
+                    }
+
+                    ConnectionStatusBanner(state = groqTestState)
+
+                    GuideLinkButton(
+                        text = "Free Key Kaise Lein (Groq Console)",
+                        onClick = { openExternalUrl(GROQ_CONSOLE_URL) },
+                        modifier = Modifier.testTag("groq_guide_button")
                     )
                 }
             }

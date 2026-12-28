@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.util.Base64
+import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -16,6 +17,7 @@ import java.net.ConnectException
 import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.URL
+import java.net.URLEncoder
 import java.net.UnknownHostException
 import javax.net.ssl.SSLException
 import kotlin.math.abs
@@ -74,9 +76,16 @@ object PersonalAiClient {
     )
 
     const val CLOUDFLARE_IMAGE_MODEL = "@cf/black-forest-labs/flux-1-schnell"
+    const val CLOUDFLARE_IMG2IMG_MODEL = "@cf/runwayml/stable-diffusion-v1-5-img2img"
+    val CLOUDFLARE_CHAT_MODELS = listOf(
+        "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+        "@cf/meta/llama-3.1-8b-instruct"
+    )
+    private const val POLLINATIONS_IMAGE_BASE = "https://image.pollinations.ai/prompt"
 
     private const val GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
     private const val CF_BASE = "https://api.cloudflare.com/client/v4/accounts"
+    private const val TAG = "PersonalAiClient"
 
     private const val MODEL_PREFS_NAME = "salman_ai_model_prefs"
     private const val PREF_LAST_CHAT_MODEL = "last_working_chat_model"
@@ -1072,6 +1081,254 @@ object PersonalAiClient {
             )
         } catch (t: Throwable) {
             mapNetworkException("Cloudflare", t)
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    suspend fun sendCloudflareChat(
+        context: Context,
+        accountId: String,
+        apiToken: String,
+        history: List<ChatTurn>,
+        userMessage: String
+    ): AiResult<String> = withContext(Dispatchers.IO) {
+        val cleanId = accountId.trim()
+        val cleanToken = apiToken.trim()
+        if (cleanId.isEmpty() || cleanToken.isEmpty()) {
+            Log.w(TAG, "Skipping Cloudflare chat: missing keys")
+            return@withContext AiResult.Error("Cloudflare Account ID or API Token missing.", isKeyIssue = true)
+        }
+        if (!isValidCloudflareAccountId(cleanId)) {
+            Log.w(TAG, "Skipping Cloudflare chat: invalid account ID format")
+            return@withContext AiResult.Error("Wrong Cloudflare Account ID format.", isKeyIssue = true)
+        }
+        val cleanPrompt = userMessage.trim()
+        if (cleanPrompt.isEmpty()) {
+            return@withContext AiResult.Error("Please write a message first.")
+        }
+        if (!hasInternetConnection(context)) {
+            Log.w(TAG, "Skipping Cloudflare chat: no internet")
+            return@withContext AiResult.Error("No internet connection. Check Wi-Fi or mobile data.")
+        }
+
+        val messages = JSONArray().apply {
+            put(
+                JSONObject().apply {
+                    put("role", "system")
+                    put("content", CHAT_SYSTEM_INSTRUCTION)
+                }
+            )
+            history.takeLast(12).forEach { turn ->
+                if (turn.text.isNotBlank()) {
+                    put(
+                        JSONObject().apply {
+                            put("role", if (turn.role == "model" || turn.role == "assistant") "assistant" else "user")
+                            put("content", turn.text)
+                        }
+                    )
+                }
+            }
+            put(
+                JSONObject().apply {
+                    put("role", "user")
+                    put("content", cleanPrompt)
+                }
+            )
+        }
+
+        var lastError: AiResult.Error? = null
+        for (model in CLOUDFLARE_CHAT_MODELS) {
+            val endpoint = "$CF_BASE/$cleanId/ai/run/$model"
+            val payload = JSONObject().put("messages", messages)
+            var conn: HttpURLConnection? = null
+            try {
+                conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = CONNECT_TIMEOUT_MS
+                    readTimeout = READ_TIMEOUT_GEMINI_MS
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                    setRequestProperty("Authorization", "Bearer $cleanToken")
+                }
+                conn.outputStream.bufferedWriter(Charsets.UTF_8).use { writer ->
+                    writer.write(payload.toString())
+                }
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                if (code !in 200..299) {
+                    Log.e(TAG, "Cloudflare chat HTTP $code on $model: ${body.take(300)}")
+                    lastError = mapHttpError("Cloudflare", code, body)
+                    continue
+                }
+                val reply = parseCloudflareChatReply(body)
+                if (!reply.isNullOrBlank()) {
+                    return@withContext AiResult.Success(reply)
+                }
+                Log.w(TAG, "Cloudflare chat returned empty reply on $model")
+                lastError = AiResult.Error("Cloudflare returned an empty reply.")
+            } catch (t: Throwable) {
+                Log.e(TAG, "Cloudflare chat error on $model: ${t.message}", t)
+                lastError = mapNetworkException("Cloudflare", t)
+            } finally {
+                conn?.disconnect()
+            }
+        }
+        lastError ?: AiResult.Error("Cloudflare chat failed on all models.")
+    }
+
+    internal fun parseCloudflareChatReply(body: String): String? = runCatching {
+        val obj = JSONObject(body)
+        if (!obj.optBoolean("success", true)) return@runCatching null
+        val result = obj.optJSONObject("result")
+        result?.optString("response", "")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: result?.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
+                ?.optString("content", "")?.trim()?.takeIf { it.isNotEmpty() }
+    }.getOrNull()
+
+    suspend fun editImageWithCloudflare(
+        context: Context,
+        accountId: String,
+        apiToken: String,
+        userPrompt: String,
+        style: AiImageStyle,
+        size: AiImageSize?,
+        imageBytes: ByteArray
+    ): AiResult<GeneratedImagePayload> = withContext(Dispatchers.IO) {
+        val cleanId = accountId.trim()
+        val cleanToken = apiToken.trim()
+        if (cleanId.isEmpty() || cleanToken.isEmpty()) {
+            Log.w(TAG, "Skipping Cloudflare img2img: missing keys")
+            return@withContext AiResult.Error("Cloudflare Account ID or API Token missing.", isKeyIssue = true)
+        }
+        if (!isValidCloudflareAccountId(cleanId)) {
+            Log.w(TAG, "Skipping Cloudflare img2img: invalid account ID format")
+            return@withContext AiResult.Error("Wrong Cloudflare Account ID format.", isKeyIssue = true)
+        }
+        if (imageBytes.isEmpty()) {
+            return@withContext AiResult.Error("Selected image could not be read.")
+        }
+        if (!hasInternetConnection(context)) {
+            return@withContext AiResult.Error("No internet connection. Check Wi-Fi or mobile data.")
+        }
+
+        val combinedPrompt = "${userPrompt.trim()}, ${style.promptHint}"
+        val endpoint = "$CF_BASE/$cleanId/ai/run/$CLOUDFLARE_IMG2IMG_MODEL"
+        val payload = JSONObject().apply {
+            put("prompt", combinedPrompt)
+            put("image_b64", Base64.encodeToString(imageBytes, Base64.NO_WRAP))
+            put("strength", 0.7)
+            put("num_steps", 20)
+        }
+
+        var conn: HttpURLConnection? = null
+        try {
+            conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_IMAGE_MS
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                setRequestProperty("Authorization", "Bearer $cleanToken")
+            }
+            conn.outputStream.bufferedWriter(Charsets.UTF_8).use { writer ->
+                writer.write(payload.toString())
+            }
+            val code = conn.responseCode
+            val contentType = conn.contentType.orEmpty().lowercase()
+            if (code !in 200..299) {
+                val errBody = conn.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                Log.e(TAG, "Cloudflare img2img HTTP $code: ${errBody.take(300)}")
+                return@withContext mapHttpError("Cloudflare", code, errBody)
+            }
+            val rawBytes = if (contentType.startsWith("image/")) {
+                readAllBytes(conn)
+            } else {
+                val body = conn.inputStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                val obj = JSONObject(body)
+                if (!obj.optBoolean("success", true)) {
+                    return@withContext mapHttpError("Cloudflare", code, body)
+                }
+                val base64Img = obj.optJSONObject("result")?.optString("image").orEmpty()
+                val cleanBase64 = base64Img.substringAfter("base64,", base64Img)
+                Base64.decode(cleanBase64, Base64.DEFAULT)
+            }
+            if (rawBytes.isEmpty()) {
+                return@withContext AiResult.Error("Cloudflare did not return edited image data.")
+            }
+            val isPng = contentType.contains("png") || isPngMagicBytes(rawBytes)
+            val finalBytes = if (size != null) cropImageToAspectRatio(rawBytes, size, isPng) else rawBytes
+            AiResult.Success(
+                GeneratedImagePayload(
+                    bytes = finalBytes,
+                    extension = if (isPng) "png" else "jpg",
+                    mimeType = if (isPng) "image/png" else "image/jpeg"
+                )
+            )
+        } catch (t: Throwable) {
+            Log.e(TAG, "Cloudflare img2img error: ${t.message}", t)
+            mapNetworkException("Cloudflare", t)
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    internal fun buildPollinationsImageUrl(englishPrompt: String, size: AiImageSize): String {
+        val encoded = URLEncoder.encode(englishPrompt.trim(), Charsets.UTF_8.name())
+            .replace("+", "%20")
+        return "$POLLINATIONS_IMAGE_BASE/$encoded?width=${size.width}&height=${size.height}&nologo=true"
+    }
+
+    suspend fun generatePollinationsImage(
+        context: Context,
+        englishPrompt: String,
+        size: AiImageSize
+    ): AiResult<GeneratedImagePayload> = withContext(Dispatchers.IO) {
+        val cleanPrompt = englishPrompt.trim()
+        if (cleanPrompt.isEmpty()) {
+            return@withContext AiResult.Error("Please describe the image you want to create.")
+        }
+        if (!hasInternetConnection(context)) {
+            return@withContext AiResult.Error("No internet connection. Check Wi-Fi or mobile data.")
+        }
+
+        val urlStr = buildPollinationsImageUrl(cleanPrompt, size)
+        var conn: HttpURLConnection? = null
+        try {
+            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_IMAGE_MS
+                instanceFollowRedirects = true
+            }
+            val code = conn.responseCode
+            val contentType = conn.contentType.orEmpty().lowercase()
+            if (code !in 200..299) {
+                val errBody = conn.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                Log.e(TAG, "Pollinations HTTP $code: ${errBody.take(300)}")
+                return@withContext mapHttpError("Pollinations", code, errBody)
+            }
+            val rawBytes = readAllBytes(conn)
+            if (rawBytes.isEmpty()) {
+                return@withContext AiResult.Error("Pollinations returned an empty image.")
+            }
+            if (contentType.isNotEmpty() && !contentType.startsWith("image/") && !isPngMagicBytes(rawBytes)) {
+                Log.e(TAG, "Pollinations returned non-image content-type: $contentType")
+                return@withContext AiResult.Error("Pollinations did not return a valid image.")
+            }
+            val isPng = contentType.contains("png") || isPngMagicBytes(rawBytes)
+            val finalBytes = cropImageToAspectRatio(rawBytes, size, isPng)
+            AiResult.Success(
+                GeneratedImagePayload(
+                    bytes = finalBytes,
+                    extension = if (isPng) "png" else "jpg",
+                    mimeType = if (isPng) "image/png" else "image/jpeg"
+                )
+            )
+        } catch (t: Throwable) {
+            Log.e(TAG, "Pollinations error: ${t.message}", t)
+            mapNetworkException("Pollinations", t)
         } finally {
             conn?.disconnect()
         }

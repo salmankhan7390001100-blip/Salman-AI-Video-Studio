@@ -1,9 +1,12 @@
 package com.example.ui.screens
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.Uri
+import androidx.core.content.ContextCompat
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -47,7 +50,9 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -62,6 +67,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -121,10 +127,18 @@ fun AiChatScreen(
     isSending: Boolean,
     errorBanner: AiErrorBanner?,
     hasGeminiKey: Boolean,
+    hasAnyChatKey: Boolean = hasGeminiKey,
     attachedImagePath: String? = null,
     isPreparingImage: Boolean = false,
+    isRecordingVoice: Boolean = false,
+    isTranscribingVoice: Boolean = false,
+    transcribedDraftText: String? = null,
     onAttachImage: (Uri) -> Unit = {},
     onClearAttachedImage: () -> Unit = {},
+    onToggleVoiceRecording: () -> Unit = {},
+    onConsumeTranscribedDraft: () -> Unit = {},
+    onVoicePermissionDenied: () -> Unit = {},
+    onCancelVoiceRecording: () -> Unit = {},
     onBack: () -> Unit,
     onOpenSettings: () -> Unit,
     onNewChat: () -> Unit,
@@ -149,6 +163,24 @@ fun AiChatScreen(
         contract = ActivityResultContracts.GetContent()
     ) { uri ->
         if (uri != null) onAttachImage(uri)
+    }
+    val recordAudioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) onToggleVoiceRecording() else onVoicePermissionDenied()
+    }
+
+    LaunchedEffect(transcribedDraftText) {
+        val draft = transcribedDraftText?.trim().orEmpty()
+        if (draft.isNotEmpty()) {
+            // Put transcribed text into input box so the user can review and press send manually (no auto-send)
+            inputText = if (inputText.isBlank()) draft else "${inputText.trimEnd()} $draft"
+            onConsumeTranscribedDraft()
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { onCancelVoiceRecording() }
     }
 
     val activeSession = remember(sessions, activeSessionId) {
@@ -275,7 +307,7 @@ fun AiChatScreen(
         }
 
         // Key missing hint bar
-        if (!hasGeminiKey && errorBanner == null) {
+        if (!hasAnyChatKey && errorBanner == null) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -286,7 +318,7 @@ fun AiChatScreen(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = "Add your Gemini API key in Settings to start chatting.",
+                    text = "Add a Groq, Cloudflare, or Gemini API key in Settings to start chatting.",
                     style = MaterialTheme.typography.bodySmall,
                     color = StudioNeon,
                     modifier = Modifier.weight(1f)
@@ -517,6 +549,66 @@ fun AiChatScreen(
                     .weight(1f)
                     .testTag("ai_chat_input")
             )
+
+            // Groq Voice microphone button (records audio -> Whisper transcription into input box, never auto-sends)
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(if (isRecordingVoice) StudioError.copy(alpha = 0.2f) else StudioSurface)
+                    .border(
+                        1.dp,
+                        when {
+                            isRecordingVoice -> StudioError
+                            isTranscribingVoice -> StudioNeon
+                            else -> StudioBorder
+                        },
+                        CircleShape
+                    )
+                    .clickable(enabled = !isSending && !isTranscribingVoice) {
+                        if (isRecordingVoice) {
+                            onToggleVoiceRecording()
+                        } else {
+                            val granted = ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.RECORD_AUDIO
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (granted) {
+                                onToggleVoiceRecording()
+                            } else {
+                                recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            }
+                        }
+                    }
+                    .testTag("ai_chat_mic_button"),
+                contentAlignment = Alignment.Center
+            ) {
+                when {
+                    isTranscribingVoice -> {
+                        CircularProgressIndicator(
+                            color = StudioNeon,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    isRecordingVoice -> {
+                        Icon(
+                            imageVector = Icons.Rounded.Stop,
+                            contentDescription = "Stop recording voice",
+                            tint = StudioError,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    else -> {
+                        Icon(
+                            imageVector = Icons.Rounded.Mic,
+                            contentDescription = "Record voice message",
+                            tint = StudioNeon,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+            }
 
             Box(
                 modifier = Modifier

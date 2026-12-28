@@ -1,0 +1,104 @@
+package com.example
+
+import com.example.ai.AiImageSize
+import com.example.ai.ChatTurn
+import com.example.ai.GroqClient
+import com.example.ai.PersonalAiClient
+import com.example.ai.SavedAiKeys
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+@RunWith(RobolectricTestRunner::class)
+class GroqIntegrationUnitTest {
+
+    @Test
+    fun groqModelLists_matchExactRequiredOrder() {
+        assertEquals(
+            listOf(
+                "openai/gpt-oss-120b",
+                "llama-3.3-70b-versatile",
+                "llama-3.1-8b-instant"
+            ),
+            GroqClient.GROQ_CHAT_MODELS
+        )
+        assertEquals(
+            listOf(
+                "qwen/qwen3.6-27b",
+                "meta-llama/llama-4-scout-17b-16e-instruct",
+                "meta-llama/llama-4-maverick-17b-128e-instruct"
+            ),
+            GroqClient.GROQ_VISION_MODELS
+        )
+        assertEquals("whisper-large-v3-turbo", GroqClient.GROQ_WHISPER_MODEL)
+    }
+
+    @Test
+    fun groqChatPayload_andReplyParser_workCorrectly() {
+        val payload = GroqClient.buildChatPayload(
+            model = "openai/gpt-oss-120b",
+            history = listOf(
+                ChatTurn("user", "Salam"),
+                ChatTurn("model", "Wa Alaikum Salam")
+            ),
+            userMessage = "How are you?"
+        )
+        assertEquals("openai/gpt-oss-120b", payload.getString("model"))
+        val messages = payload.getJSONArray("messages")
+        // system + 2 history + 1 current user
+        assertEquals(4, messages.length())
+        assertEquals("assistant", messages.getJSONObject(2).getString("role"))
+        assertEquals("user", messages.getJSONObject(3).getString("role"))
+        assertEquals("How are you?", messages.getJSONObject(3).getString("content"))
+
+        val replyJson = """{"choices":[{"message":{"role":"assistant","content":"I am doing great!"}}]}"""
+        assertEquals("I am doing great!", GroqClient.parseChatReply(replyJson))
+    }
+
+    @Test
+    fun groqVisionPayload_usesRequiredContentArrayFormat() {
+        val payload = GroqClient.buildVisionPayload(
+            model = "qwen/qwen3.6-27b",
+            history = emptyList(),
+            question = "What is in this photo?",
+            imageBase64 = "YWJjMTIz",
+            imageMimeType = "image/jpeg"
+        )
+        assertEquals("qwen/qwen3.6-27b", payload.getString("model"))
+        val userMsg = payload.getJSONArray("messages").getJSONObject(1)
+        assertEquals("user", userMsg.getString("role"))
+        val content = userMsg.getJSONArray("content")
+        assertEquals(2, content.length())
+        assertEquals("text", content.getJSONObject(0).getString("type"))
+        assertEquals("What is in this photo?", content.getJSONObject(0).getString("text"))
+        assertEquals("image_url", content.getJSONObject(1).getString("type"))
+        assertEquals(
+            "data:image/jpeg;base64,YWJjMTIz",
+            content.getJSONObject(1).getJSONObject("image_url").getString("url")
+        )
+    }
+
+    @Test
+    fun cloudflareChatParser_andPollinationsUrl_workCorrectly() {
+        val cfReply = """{"result":{"response":"Hello from Cloudflare"},"success":true}"""
+        assertEquals("Hello from Cloudflare", PersonalAiClient.parseCloudflareChatReply(cfReply))
+
+        val cfOpenAiReply = """{"result":{"choices":[{"message":{"content":"Hi via choices"}}]},"success":true}"""
+        assertEquals("Hi via choices", PersonalAiClient.parseCloudflareChatReply(cfOpenAiReply))
+
+        val pollUrl = PersonalAiClient.buildPollinationsImageUrl("golden sunset mosque", AiImageSize.SHORT_9_16)
+        assertTrue(pollUrl.startsWith("https://image.pollinations.ai/prompt/golden%20sunset%20mosque"))
+        assertTrue(pollUrl.contains("width=576"))
+        assertTrue(pollUrl.contains("height=1024"))
+        assertTrue(pollUrl.contains("nologo=true"))
+    }
+
+    @Test
+    fun savedAiKeys_tracksGroqKeyFlag() {
+        assertFalse(SavedAiKeys().hasGroqKey)
+        assertTrue(SavedAiKeys(groqApiKey = "gsk_example_placeholder").hasGroqKey)
+    }
+}

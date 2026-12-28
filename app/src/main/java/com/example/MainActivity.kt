@@ -91,6 +91,7 @@ fun SalmanStudioApp(
     val savedAiKeys by personalAiViewModel.keys.collectAsStateWithLifecycle()
     val geminiTestState by personalAiViewModel.geminiTestState.collectAsStateWithLifecycle()
     val cloudflareTestState by personalAiViewModel.cloudflareTestState.collectAsStateWithLifecycle()
+    val groqTestState by personalAiViewModel.groqTestState.collectAsStateWithLifecycle()
     val settingsNotice by personalAiViewModel.settingsNotice.collectAsStateWithLifecycle()
     val chatSessions by personalAiViewModel.chatSessions.collectAsStateWithLifecycle()
     val activeSessionId by personalAiViewModel.activeSessionId.collectAsStateWithLifecycle()
@@ -98,6 +99,9 @@ fun SalmanStudioApp(
     val chatError by personalAiViewModel.chatError.collectAsStateWithLifecycle()
     val pendingChatImagePath by personalAiViewModel.pendingChatImagePath.collectAsStateWithLifecycle()
     val isPreparingChatImage by personalAiViewModel.isPreparingChatImage.collectAsStateWithLifecycle()
+    val isRecordingVoice by personalAiViewModel.isRecordingVoice.collectAsStateWithLifecycle()
+    val isTranscribingVoice by personalAiViewModel.isTranscribingVoice.collectAsStateWithLifecycle()
+    val transcribedDraftText by personalAiViewModel.transcribedDraftText.collectAsStateWithLifecycle()
     val selectedImageSize by personalAiViewModel.selectedSize.collectAsStateWithLifecycle()
     val selectedImageStyle by personalAiViewModel.selectedStyle.collectAsStateWithLifecycle()
     val isGeneratingImage by personalAiViewModel.isGeneratingImage.collectAsStateWithLifecycle()
@@ -270,10 +274,18 @@ fun SalmanStudioApp(
                         isSending = isChatSending,
                         errorBanner = chatError,
                         hasGeminiKey = savedAiKeys.hasGeminiKey,
+                        hasAnyChatKey = savedAiKeys.hasGroqKey || savedAiKeys.hasCloudflareKeys || savedAiKeys.hasGeminiKey,
                         attachedImagePath = pendingChatImagePath,
                         isPreparingImage = isPreparingChatImage,
+                        isRecordingVoice = isRecordingVoice,
+                        isTranscribingVoice = isTranscribingVoice,
+                        transcribedDraftText = transcribedDraftText,
                         onAttachImage = personalAiViewModel::attachChatImage,
                         onClearAttachedImage = personalAiViewModel::clearChatImage,
+                        onToggleVoiceRecording = personalAiViewModel::toggleVoiceRecording,
+                        onConsumeTranscribedDraft = personalAiViewModel::consumeTranscribedDraft,
+                        onVoicePermissionDenied = personalAiViewModel::reportVoicePermissionDenied,
+                        onCancelVoiceRecording = personalAiViewModel::cancelVoiceRecording,
                         onBack = viewModel::navigateBack,
                         onOpenSettings = viewModel::openSettings,
                         onNewChat = personalAiViewModel::newChat,
@@ -294,7 +306,7 @@ fun SalmanStudioApp(
                         errorBanner = imageError,
                         activeImage = activeGeneratedImage,
                         history = imageHistory,
-                        hasAllKeys = savedAiKeys.hasGeminiKey && savedAiKeys.hasCloudflareKeys,
+                        hasAllKeys = savedAiKeys.hasGeminiKey || savedAiKeys.hasCloudflareKeys,
                         attachedImagePath = pendingEditImagePath,
                         isPreparingImage = isPreparingEditImage,
                         onAttachImage = personalAiViewModel::attachEditImage,
@@ -327,11 +339,14 @@ fun SalmanStudioApp(
                         savedKeys = savedAiKeys,
                         geminiTestState = geminiTestState,
                         cloudflareTestState = cloudflareTestState,
+                        groqTestState = groqTestState,
                         onBack = viewModel::navigateBack,
                         onSaveGeminiKey = personalAiViewModel::saveGeminiKey,
                         onTestGemini = personalAiViewModel::testGeminiConnection,
                         onSaveCloudflareKeys = personalAiViewModel::saveCloudflareKeys,
-                        onTestCloudflare = personalAiViewModel::testCloudflareConnection
+                        onTestCloudflare = personalAiViewModel::testCloudflareConnection,
+                        onSaveGroqKey = personalAiViewModel::saveGroqKey,
+                        onTestGroq = personalAiViewModel::testGroqConnection
                     )
                 }
             }

@@ -17,10 +17,12 @@ import javax.crypto.spec.GCMParameterSpec
 data class SavedAiKeys(
     val geminiApiKey: String = "",
     val cloudflareAccountId: String = "",
-    val cloudflareApiToken: String = ""
+    val cloudflareApiToken: String = "",
+    val groqApiKey: String = ""
 ) {
     val hasGeminiKey: Boolean get() = geminiApiKey.isNotBlank()
     val hasCloudflareKeys: Boolean get() = cloudflareAccountId.isNotBlank() && cloudflareApiToken.isNotBlank()
+    val hasGroqKey: Boolean get() = groqApiKey.isNotBlank()
 }
 
 class AiKeyStore(context: Context) {
@@ -31,7 +33,8 @@ class AiKeyStore(context: Context) {
     fun loadKeys(): SavedAiKeys = SavedAiKeys(
         geminiApiKey = readSecret(KEY_GEMINI),
         cloudflareAccountId = readSecret(KEY_CF_ACCOUNT_ID),
-        cloudflareApiToken = readSecret(KEY_CF_API_TOKEN)
+        cloudflareApiToken = readSecret(KEY_CF_API_TOKEN),
+        groqApiKey = readSecret(KEY_GROQ)
     )
 
     fun saveGeminiKey(apiKey: String): Boolean =
@@ -43,12 +46,19 @@ class AiKeyStore(context: Context) {
         return okId && okToken
     }
 
+    fun saveGroqKey(apiKey: String): Boolean =
+        writeSecret(KEY_GROQ, apiKey.trim())
+
     fun clearGeminiKey() {
         prefs.edit().remove(KEY_GEMINI).apply()
     }
 
     fun clearCloudflareKeys() {
         prefs.edit().remove(KEY_CF_ACCOUNT_ID).remove(KEY_CF_API_TOKEN).apply()
+    }
+
+    fun clearGroqKey() {
+        prefs.edit().remove(KEY_GROQ).apply()
     }
 
     private fun writeSecret(prefKey: String, value: String): Boolean {
@@ -110,6 +120,7 @@ class AiKeyStore(context: Context) {
         private const val KEY_GEMINI = "enc_gemini_api_key"
         private const val KEY_CF_ACCOUNT_ID = "enc_cf_account_id"
         private const val KEY_CF_API_TOKEN = "enc_cf_api_token"
+        private const val KEY_GROQ = "enc_groq_api_key"
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val KEY_ALIAS = "salman_ai_keys_aes_v1"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
