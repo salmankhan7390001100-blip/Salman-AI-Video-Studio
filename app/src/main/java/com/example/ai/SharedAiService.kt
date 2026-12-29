@@ -35,7 +35,24 @@ object SharedAiService {
 
     private const val TAG = "SharedAiService"
     const val FRIENDLY_BUSY_MESSAGE = "Abhi server busy hai, thodi der baad phir try karein."
-    const val DEFAULT_IMAGE_QUESTION = "Is tasveer mein kya hai? Detail se batao."
+    const val DEFAULT_IMAGE_QUESTION = "Is tasveer mein kya hai?"
+
+    internal fun buildPolishedImagePrompt(rawQuestion: String): String {
+        val safeQuestion = rawQuestion.trim().ifBlank { DEFAULT_IMAGE_QUESTION }
+        val wantsDetail = VideoUnderstandingHelper.userAskedForDetail(safeQuestion)
+        val styleRule = if (wantsDetail) {
+            "User ne detail maangi hai, is liye wazeh aur saaf detail do, magar repeat mat karo."
+        } else {
+            "Seedha, aasan aur saaf zuban mein ek hi summary do. Koi headings ya bar bar dohraye hue sections mat banao."
+        }
+        return buildString {
+            append(safeQuestion).append("\n\n")
+            append("Hidayat: ")
+            append(styleRule).append(" ")
+            append("Chhoti wazeh cheezon par nazar rakho: kapron par flags ya badges, gariyon ke logos, boards ya sign ka text, aur number plates agar saaf nazar aayein. Mashhoor gariyon ka sahi naam lo (maslan Mercedes G-Wagon ko G-Wagon hi kaho, van nahi). ")
+            append("Usi zuban mein jawab do jis mein sawal hai. Har Urdu ya Roman Urdu lafz ke baad bracket mein English lafz bilkul mat likho.")
+        }
+    }
 
     val healthTracker = ProviderHealthTracker()
     val attemptHistory = AiAttemptHistoryBuffer()
@@ -156,6 +173,7 @@ object SharedAiService {
         taskLabel: String = AiTaskType.VISION.name,
         extraInfo: String = "",
         skipResize: Boolean = false,
+        applyAnswerPolish: Boolean = false,
         onTaskAttempts: ((List<AiAttemptLog>) -> Unit)? = null
     ): AiResult<String> = withContext(Dispatchers.IO) {
         if (imageBytes.isEmpty()) {
@@ -171,7 +189,11 @@ object SharedAiService {
                 quality = CloudflareAiClient.VISION_JPEG_QUALITY
             )
         }
-        val cleanQuestion = question.trim().ifBlank { DEFAULT_IMAGE_QUESTION }
+        val cleanQuestion = if (applyAnswerPolish) {
+            buildPolishedImagePrompt(question)
+        } else {
+            question.trim().ifBlank { DEFAULT_IMAGE_QUESTION }
+        }
         val taskLogs = mutableListOf<AiAttemptLog>()
         val collect: (AiAttemptLog) -> Unit = { log ->
             taskLogs.add(log)
@@ -289,9 +311,12 @@ object SharedAiService {
             )
             when (groqMulti) {
                 is AiResult.Success -> {
-                    healthTracker.recordSuccess(AiProvider.GROQ)
-                    onTaskAttempts?.invoke(taskLogs.toList())
-                    return@withContext groqMulti
+                    if (!VideoUnderstandingHelper.isRefusalOrErrorText(groqMulti.data)) {
+                        healthTracker.recordSuccess(AiProvider.GROQ)
+                        onTaskAttempts?.invoke(taskLogs.toList())
+                        return@withContext groqMulti
+                    }
+                    Log.w(TAG, "[VIDEO_QA] Discarding refusal/empty response from Groq multi-image")
                 }
                 is AiResult.Error -> healthTracker.recordHttpFailure(AiProvider.GROQ, groqMulti.statusCode)
             }
@@ -311,38 +336,57 @@ object SharedAiService {
             )
             when (geminiMulti) {
                 is AiResult.Success -> {
-                    healthTracker.recordSuccess(AiProvider.GEMINI)
-                    onTaskAttempts?.invoke(taskLogs.toList())
-                    return@withContext geminiMulti
+                    if (!VideoUnderstandingHelper.isRefusalOrErrorText(geminiMulti.data)) {
+                        healthTracker.recordSuccess(AiProvider.GEMINI)
+                        onTaskAttempts?.invoke(taskLogs.toList())
+                        return@withContext geminiMulti
+                    }
+                    Log.w(TAG, "[VIDEO_QA] Discarding refusal/empty response from Gemini multi-image")
                 }
                 is AiResult.Error -> healthTracker.recordHttpFailure(AiProvider.GEMINI, geminiMulti.statusCode)
             }
         }
 
-        // Pass 2: Fallback — send frames one by one, collect 1-line descriptions, then send to Chat task.
+        // Pass 2: Fallback — inspect moments one by one, silently discarding any refusal/error/empty output.
         val descriptions = mutableListOf<String>()
+        val momentPrompt = VideoUnderstandingHelper.buildSingleMomentPrompt()
         frames.forEachIndexed { idx, frameBytes ->
             val descRes = runVision(
                 context = context,
                 keys = keys,
                 history = emptyList(),
-                question = "Describe frame ${idx + 1} of this video in ONE short sentence.",
+                question = momentPrompt,
                 imageBytes = frameBytes,
                 mimeType = "image/jpeg",
                 taskLabel = "VIDEO_FRAME",
-                extraInfo = "frame=${idx + 1}/${frames.size}, $extraMeta",
+                extraInfo = "step=${idx + 1}/${frames.size}, $extraMeta",
                 skipResize = true,
                 onTaskAttempts = { logs -> taskLogs.addAll(logs) }
             )
-            if (descRes is AiResult.Success && descRes.data.isNotBlank()) {
-                descriptions += "Frame ${idx + 1}: ${descRes.data.trim().replace('\n', ' ')}"
+            if (descRes is AiResult.Success) {
+                val cleaned = descRes.data.trim().replace('\n', ' ')
+                if (!VideoUnderstandingHelper.isRefusalOrErrorText(cleaned)) {
+                    descriptions += cleaned
+                } else {
+                    Log.i(TAG, "[VIDEO_QA] Silently discarded unusable moment description (${idx + 1}/${frames.size})")
+                }
             }
         }
 
         if (descriptions.isNotEmpty()) {
+            val orderedStory = when (descriptions.size) {
+                1 -> "Video mein ye nazar aata hai: ${descriptions.first()}"
+                else -> descriptions.mapIndexed { idx, line ->
+                    when (idx) {
+                        0 -> "Shuru mein: $line"
+                        descriptions.lastIndex -> "Aakhir mein: $line"
+                        else -> "Phir: $line"
+                    }
+                }.joinToString("\n")
+            }
             val combinedPrompt = buildString {
-                append("Ye ek video ke frames ki descriptions hain, tartib se:\n")
-                append(descriptions.joinToString("\n"))
+                append("Video ke manazir waqt ki tartib mein ye hain:\n")
+                append(orderedStory)
                 append("\n\n")
                 append(fullPrompt)
             }
@@ -355,7 +399,9 @@ object SharedAiService {
                 onTaskAttempts = { logs -> taskLogs.addAll(logs) }
             )
             onTaskAttempts?.invoke(taskLogs.toList())
-            if (finalRes is AiResult.Success) return@withContext finalRes
+            if (finalRes is AiResult.Success && !VideoUnderstandingHelper.isRefusalOrErrorText(finalRes.data)) {
+                return@withContext finalRes
+            }
         }
 
         onTaskAttempts?.invoke(taskLogs.toList())

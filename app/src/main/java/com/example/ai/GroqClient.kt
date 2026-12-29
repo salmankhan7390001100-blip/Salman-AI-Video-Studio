@@ -51,7 +51,9 @@ object GroqClient {
             "Answer ANY question accurately and clearly, whether general knowledge, daily life, tech, study, or video creation. " +
             "You fluently understand and reply in Urdu script, Roman Urdu, and English. " +
             "Match the user's language naturally: if they write in Urdu script, reply in clean Urdu script; " +
-            "if they write in Roman Urdu, reply in clear Roman Urdu; if in English, reply in English."
+            "if they write in Roman Urdu, reply in clear Roman Urdu; if in English, reply in English. " +
+            "Keep answers simple, direct, and clean: avoid repeated sections, avoid headings unless the user asks for detail, " +
+            "and never put English words in brackets after Urdu or Roman Urdu words."
 
     internal fun buildChatPayload(
         model: String,
@@ -296,7 +298,7 @@ object GroqClient {
             return@withContext AiResult.Error("No internet connection. Check Wi-Fi or mobile data.", providerName = "Groq")
         }
 
-        val prompt = userMessage.trim().ifBlank { "Is tasveer mein kya hai? Detail se batao." }
+        val prompt = userMessage.trim().ifBlank { "Is tasveer mein kya hai?" }
         val encodedList = validImages.map { Base64.encodeToString(it, Base64.NO_WRAP) }
         var lastError: AiResult.Error? = null
         for (model in GROQ_VISION_MODELS) {

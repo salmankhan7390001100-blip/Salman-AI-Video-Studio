@@ -494,7 +494,7 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
 
         val displayText = when {
             text.isNotEmpty() -> text
-            attachedVideo != null -> "Is video mein kya ho raha hai? Detail se batao."
+            attachedVideo != null -> VideoUnderstandingHelper.DEFAULT_VIDEO_QUESTION
             else -> SharedAiService.DEFAULT_IMAGE_QUESTION
         }
         val sessionId = _activeSessionId.value ?: run {
@@ -725,7 +725,8 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
                             history = historyTurns,
                             question = prompt,
                             imageBytes = imageBytes,
-                            mimeType = "image/jpeg"
+                            mimeType = "image/jpeg",
+                            applyAnswerPolish = true
                         )
                     } else {
                         SharedAiService.runTextTask(

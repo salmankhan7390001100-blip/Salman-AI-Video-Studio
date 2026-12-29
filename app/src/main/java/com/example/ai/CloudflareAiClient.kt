@@ -68,7 +68,7 @@ object CloudflareAiClient {
             put(
                 JSONObject().apply {
                     put("role", "user")
-                    put("content", question.trim().ifBlank { "Is tasveer mein kya hai? Detail se batao." })
+                    put("content", question.trim().ifBlank { "Is tasveer mein kya hai?" })
                 }
             )
         }

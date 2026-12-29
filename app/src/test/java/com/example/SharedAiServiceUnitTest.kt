@@ -259,15 +259,68 @@ class SharedAiServiceUnitTest {
         assertEquals(8, longTs.size)
         assertTrue(longTs.first() > 0L && longTs.last() < 180_000L)
 
-        val prompt = VideoUnderstandingHelper.buildVideoUnderstandingPrompt(
+        val speechPrompt = VideoUnderstandingHelper.buildVideoUnderstandingPrompt(
             durationSec = 24,
-            transcript = "Assalam o alaikum dosto",
+            transcript = "Assalam o alaikum dosto aaj hum Lahore dekhein ge",
             question = "Is video mein kya hai?"
         )
-        assertEquals(
-            "Ye ek video ke frames hain, tartib se diye gaye hain. Video ki kul lambai 24 seconds hai. Video mein boli gayi baat ye hai: Assalam o alaikum dosto. Ab user ke sawal ka jawab do: Is video mein kya hai?. Jawab usi zuban mein do jis mein sawal hai.",
-            prompt
+        assertTrue(speechPrompt.contains("24 seconds"))
+        assertTrue(speechPrompt.contains("Assalam o alaikum dosto aaj hum Lahore dekhein ge"))
+        assertTrue(speechPrompt.contains("5 se 8 lines"))
+        assertTrue(speechPrompt.contains("Mercedes G-Wagon"))
+        assertTrue(speechPrompt.contains("flags ya badges"))
+        assertTrue(speechPrompt.contains("number plates"))
+        assertTrue(speechPrompt.contains("bracket mein English"))
+        assertTrue(speechPrompt.contains("Is video mein kya hai?"))
+
+        val silentPrompt = VideoUnderstandingHelper.buildVideoUnderstandingPrompt(
+            durationSec = 15,
+            transcript = "[Music] hi there",
+            question = "Is video mein kya ho raha hai?"
         )
+        assertTrue(silentPrompt.contains("background music ya sound hai, koi guftagu nahi"))
+        assertFalse(silentPrompt.contains("hi there"))
+    }
+
+    @Test
+    fun cleanTranscript_rejectsNoiseShortAndHallucinations() {
+        assertEquals("", VideoUnderstandingHelper.cleanTranscript(""))
+        assertEquals("", VideoUnderstandingHelper.cleanTranscript("[Music] (applause)"))
+        assertEquals("", VideoUnderstandingHelper.cleanTranscript("hello world"))
+        assertEquals("", VideoUnderstandingHelper.cleanTranscript("la la la la"))
+        assertEquals("", VideoUnderstandingHelper.cleanTranscript("Thank you for watching"))
+        assertEquals("", VideoUnderstandingHelper.cleanTranscript("Subtitles by Amara.org"))
+        assertEquals(
+            "Aaj hum karachi beach gaye",
+            VideoUnderstandingHelper.cleanTranscript("[Music] Aaj hum karachi beach gaye")
+        )
+    }
+
+    @Test
+    fun isRefusalOrErrorText_filtersRefusalsAndAllowsFactualDescriptions() {
+        assertTrue(VideoUnderstandingHelper.isRefusalOrErrorText(""))
+        assertTrue(VideoUnderstandingHelper.isRefusalOrErrorText("I'm sorry, I cannot analyze this image."))
+        assertTrue(VideoUnderstandingHelper.isRefusalOrErrorText("As an AI, I can't assist with that."))
+        assertTrue(VideoUnderstandingHelper.isRefusalOrErrorText("This violates safety policy."))
+        assertTrue(VideoUnderstandingHelper.isRefusalOrErrorText("Error: server busy"))
+        assertTrue(VideoUnderstandingHelper.isRefusalOrErrorText("معذرت، میں اس تصویر کا تجزیہ نہیں کر سکتا۔"))
+        assertFalse(
+            VideoUnderstandingHelper.isRefusalOrErrorText(
+                "A black Mercedes G-Wagon drives down a tree-lined street past a shop sign."
+            )
+        )
+    }
+
+    @Test
+    fun buildPolishedImagePrompt_enforcesCleanStyleAndDetails() {
+        val shortPrompt = SharedAiService.buildPolishedImagePrompt("Is tasveer mein kya hai?")
+        assertTrue(shortPrompt.contains("Is tasveer mein kya hai?"))
+        assertTrue(shortPrompt.contains("ek hi summary"))
+        assertTrue(shortPrompt.contains("Mercedes G-Wagon"))
+        assertTrue(shortPrompt.contains("bracket mein English"))
+
+        val detailPrompt = SharedAiService.buildPolishedImagePrompt("Detail se batao is photo mein kya hai")
+        assertTrue(detailPrompt.contains("detail maangi hai"))
     }
 
     @Test

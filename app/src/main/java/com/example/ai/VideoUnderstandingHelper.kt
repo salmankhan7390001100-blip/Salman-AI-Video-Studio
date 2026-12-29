@@ -75,18 +75,161 @@ object VideoUnderstandingHelper {
         }
     }
 
+    const val DEFAULT_VIDEO_QUESTION = "Is video mein kya ho raha hai?"
+
+    private val NOISE_TAG_REGEX = Regex("\\[[^\\]]*]|\\([^)]*\\)|♪[^♪]*♪|♫[^♫]*♫|\\d{1,2}:\\d{2}(?::\\d{2})?")
+    private val NON_WORD_REGEX = Regex("[^\\p{L}\\p{N}]+")
+    private val HALLUCINATED_TRANSCRIPTS = setOf(
+        "thank you",
+        "thanks",
+        "thank you for watching",
+        "thanks for watching",
+        "subscribe",
+        "like and subscribe",
+        "please subscribe",
+        "bye",
+        "okay",
+        "you",
+        "music",
+        "applause",
+        "laughter",
+        "subtitles by",
+        "amara org",
+        "shukriya"
+    )
+    private val REFUSAL_OR_ERROR_MARKERS = listOf(
+        "i can't",
+        "i cannot",
+        "i'm sorry",
+        "i am sorry",
+        "sorry, i",
+        "as an ai",
+        "cannot fulfill",
+        "cannot assist",
+        "unable to assist",
+        "unable to process",
+        "unable to view",
+        "unable to analyze",
+        "cannot analyze",
+        "cannot view",
+        "can't view",
+        "cannot see the image",
+        "can't see the image",
+        "unable to see",
+        "against my",
+        "safety policy",
+        "content policy",
+        "violates",
+        "not appropriate",
+        "inappropriate content",
+        "explicit content",
+        "graphic content",
+        "nsfw",
+        "no image provided",
+        "no image attached",
+        "server busy",
+        "rate limit",
+        "error:",
+        "failed to",
+        "maaf kijiye",
+        "madad nahi kar sakta",
+        "nahi dekh sakta",
+        "معذرت",
+        "مدد نہیں کر سکتا",
+        "نہیں دیکھ سکتا"
+    )
+    private val DETAIL_REQUEST_MARKERS = listOf(
+        "detail",
+        "tafsil",
+        "tafseel",
+        "step by step",
+        "breakdown",
+        "har ek",
+        "poori",
+        "puri",
+        "in depth",
+        "thorough",
+        "تفصیل"
+    )
+
+    internal fun userAskedForDetail(question: String): Boolean {
+        val lower = question.trim().lowercase()
+        return DETAIL_REQUEST_MARKERS.any { lower.contains(it) }
+    }
+
+    /**
+     * Cleans raw Whisper transcripts and enforces honesty:
+     * If empty, noise/tags only, fewer than 3 real words, a single repeated word,
+     * or a common silent-video hallucination, returns "" (treated as no speech).
+     */
+    internal fun cleanTranscript(raw: String): String {
+        val stripped = raw
+            .replace(NOISE_TAG_REGEX, " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        if (stripped.isBlank()) return ""
+        val lowerPlain = stripped.lowercase().replace(NON_WORD_REGEX, " ").trim()
+        if (lowerPlain.isBlank()) return ""
+        if (lowerPlain in HALLUCINATED_TRANSCRIPTS || lowerPlain.startsWith("subtitles by") || lowerPlain.contains("amara org") || lowerPlain.contains("www ")) {
+            return ""
+        }
+        val words = lowerPlain.split(" ").filter { it.length >= 2 || it.any(Char::isDigit) }
+        if (words.size < 3) return ""
+        if (words.toSet().size <= 1) return ""
+        return stripped
+    }
+
+    /**
+     * Returns true if a vision reply is empty, too short to be real, a safety refusal,
+     * or an API/system error string so it can be silently discarded.
+     */
+    internal fun isRefusalOrErrorText(raw: String): Boolean {
+        val trimmed = raw.trim()
+        if (trimmed.length < 4) return true
+        val lower = trimmed.lowercase()
+        return REFUSAL_OR_ERROR_MARKERS.any { lower.contains(it) }
+    }
+
+    internal fun buildSingleMomentPrompt(): String =
+        "Describe what is clearly visible in this moment in 1 to 2 concise factual sentences. " +
+            "Mention actions, people, clothing flags or badges, vehicle logos, sign/board text, and number plates if clearly visible. " +
+            "Name famous car models accurately when obvious (for example, call a Mercedes G-Wagon a Mercedes G-Wagon, not a van). " +
+            "Do not guess unreadable text. Do not mention frames or photos."
+
     internal fun buildVideoUnderstandingPrompt(
         durationSec: Int,
         transcript: String,
         question: String
     ): String {
-        val safeTranscript = transcript.trim().ifBlank { "(koi audio ya speech nahi mili)" }
-        val safeQuestion = question.trim().ifBlank { "Is video mein kya ho raha hai? Detail se batao." }
-        return "Ye ek video ke frames hain, tartib se diye gaye hain. " +
-            "Video ki kul lambai $durationSec seconds hai. " +
-            "Video mein boli gayi baat ye hai: $safeTranscript. " +
-            "Ab user ke sawal ka jawab do: $safeQuestion. " +
-            "Jawab usi zuban mein do jis mein sawal hai."
+        val cleanedSpeech = cleanTranscript(transcript)
+        val safeQuestion = question.trim().ifBlank { DEFAULT_VIDEO_QUESTION }
+        val wantsDetail = userAskedForDetail(safeQuestion)
+
+        val audioLine = if (cleanedSpeech.isEmpty()) {
+            "Audio info: Is video mein koi saaf guftagu ya speech nahi hai (sirf background music ya halka sound ho sakta hai). " +
+                "Apni taraf se koi dialogue ya baat bilkul na banao. Agar audio ka zikr karo to sirf itna kaho ke background music ya sound hai, koi guftagu nahi."
+        } else {
+            "Video mein boli gayi baat: \"$cleanedSpeech\"."
+        }
+
+        val lengthRule = if (wantsDetail) {
+            "User ne detail maangi hai, is liye achi detail mein likho magar phir bhi ek hi saaf flow rakho."
+        } else {
+            "Jawab sirf 5 se 8 lines ka do, aasan aur saaf zuban mein, ek hi summary mein. " +
+                "Koi headings, bullet tables, ya bar bar dohraye hue sections bilkul mat banao."
+        }
+
+        return buildString {
+            append("Tum ek natural video assistant ho. Neeche di gayi visual jhalak ek hi musalsal video ($durationSec seconds) ki tartibwar kahani hai. ")
+            append(audioLine).append("\n")
+            append("Zaroori hidayat:\n")
+            append("1. Kabhi bhi 'frame', 'frames', 'frame number', 'tasveer', 'screenshot', 'timestamp list', ya 'missing/skipped frame' ka lafz mat likho. Aisa lagay ke tum ne poori video khud dekhi hai. Waqt ki tartib mein ek flow mein bayan karo (maslan: pehle ye hua, phir ye, aakhir mein ye).\n")
+            append("2. Chhoti wazeh cheezon par nazar rakho: kapron par flags ya badges, gariyon ke logos, boards ya sign ka text, aur number plates — sirf tab likho jab saaf nazar aayein. Mashhoor gariyon ka sahi naam lo (maslan Mercedes G-Wagon ko G-Wagon hi kaho, van nahi).\n")
+            append("3. ").append(lengthRule).append("\n")
+            append("4. Jawab usi zuban mein do jis mein sawal hai (Urdu script mein ho to Urdu script, Roman Urdu mein ho to Roman Urdu, English mein ho to English). Har Urdu ya Roman Urdu lafz ke baad bracket mein English tarjuma bilkul mat likho.\n")
+            append("5. Kisi bhi qism ki apology, refusal, ya technical error line mat likho.\n")
+            append("User ka sawal: ").append(safeQuestion)
+        }
     }
 
     suspend fun prepareVideoFromUri(
@@ -230,8 +373,11 @@ object VideoUnderstandingHelper {
                 extractedAudioFile = audio.file
                 val txRes = SharedAiService.runTranscribe(context, keys, audio.file)
                 if (txRes is AiResult.Success && txRes.data.isNotBlank()) {
-                    transcript = txRes.data.trim()
-                    transcriptOk = true
+                    val cleaned = cleanTranscript(txRes.data)
+                    if (cleaned.isNotEmpty()) {
+                        transcript = cleaned
+                        transcriptOk = true
+                    }
                 }
             }
         } catch (t: Throwable) {
