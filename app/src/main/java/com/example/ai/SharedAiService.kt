@@ -21,27 +21,42 @@ import kotlin.math.roundToInt
 
 /**
  * Central AI router used by every screen in Salman AI Studio:
- * Chat, Vision, Image Generate, Image Edit, Script, Voice Transcription, and Auto Video Editing.
+ * Chat, Vision, Video Understanding, Image Generate, Image Edit, Script,
+ * Voice Transcription, and Auto Video Editing.
  *
  * Core guarantees:
  * - Tries providers strictly in task order, silently skipping missing keys or cooling-down providers.
- * - Marks a provider cooling down for 2 minutes on HTTP 429 or 503.
- * - Never exposes raw status codes, API errors, or provider names during normal task execution.
- * - Returns one friendly message ("Abhi server busy hai, thodi der baad phir try karein.") only if ALL providers fail.
+ * - Marks a provider cooling down for 2 minutes ONLY on HTTP 429 or 503 (never 400/401/403/404).
+ * - Never exposes raw status codes, API errors, or provider names during normal mode.
+ * - Records the last 20 AI attempts for Settings -> "Last AI Attempts" and Debug Mode diagnostics.
  * - Logs real failures and winning provider to Logcat only (never logs API keys).
  */
 object SharedAiService {
 
     private const val TAG = "SharedAiService"
     const val FRIENDLY_BUSY_MESSAGE = "Abhi server busy hai, thodi der baad phir try karein."
+    const val DEFAULT_IMAGE_QUESTION = "Is tasveer mein kya hai? Detail se batao."
 
     val healthTracker = ProviderHealthTracker()
+    val attemptHistory = AiAttemptHistoryBuffer()
+
+    @Volatile
+    var onAttemptRecorded: ((List<AiAttemptLog>) -> Unit)? = null
+
+    private fun recordAttempt(entry: AiAttemptLog) {
+        attemptHistory.add(entry)
+        onAttemptRecorded?.invoke(attemptHistory.snapshot())
+    }
+
+    fun formatDebugReport(attempts: List<AiAttemptLog>): String =
+        attempts.joinToString("\n") { it.formatDebugLine() }
 
     fun providerOrderFor(taskType: AiTaskType): List<AiProvider> = when (taskType) {
         AiTaskType.CHAT,
         AiTaskType.SCRIPT,
         AiTaskType.VIDEO_HELP -> listOf(AiProvider.GROQ, AiProvider.CLOUDFLARE, AiProvider.GEMINI)
-        AiTaskType.VISION -> listOf(AiProvider.GROQ, AiProvider.GEMINI, AiProvider.CLOUDFLARE)
+        // Part B #3: Groq vision -> Cloudflare vision -> Gemini
+        AiTaskType.VISION -> listOf(AiProvider.GROQ, AiProvider.CLOUDFLARE, AiProvider.GEMINI)
         AiTaskType.IMAGE_EDIT -> listOf(AiProvider.CLOUDFLARE, AiProvider.GEMINI)
         AiTaskType.IMAGE_GENERATE -> listOf(AiProvider.CLOUDFLARE, AiProvider.POLLINATIONS)
         AiTaskType.TRANSCRIBE -> listOf(AiProvider.GROQ, AiProvider.CLOUDFLARE)
@@ -56,11 +71,17 @@ object SharedAiService {
         taskType: AiTaskType,
         keys: SavedAiKeys,
         history: List<ChatTurn> = emptyList(),
-        prompt: String
+        prompt: String,
+        onTaskAttempts: ((List<AiAttemptLog>) -> Unit)? = null
     ): AiResult<String> = withContext(Dispatchers.IO) {
         val cleanPrompt = prompt.trim()
         if (cleanPrompt.isEmpty()) {
             return@withContext AiResult.Error(FRIENDLY_BUSY_MESSAGE)
+        }
+        val taskLogs = mutableListOf<AiAttemptLog>()
+        val collect: (AiAttemptLog) -> Unit = { log ->
+            taskLogs.add(log)
+            recordAttempt(log)
         }
         val order = providerOrderFor(taskType)
         for (provider in order) {
@@ -70,6 +91,7 @@ object SharedAiService {
             }
             if (healthTracker.isCoolingDown(provider)) {
                 Log.i(TAG, "[$taskType] Skipping ${provider.displayName}: cooling down")
+                collect(AiAttemptLog(taskType.name, provider.displayName, "-", "COOLDOWN", "Skipped (2m cooldown)"))
                 continue
             }
             val result = when (provider) {
@@ -77,20 +99,33 @@ object SharedAiService {
                     context = context,
                     apiKey = keys.groqApiKey,
                     history = history,
-                    userMessage = cleanPrompt
+                    userMessage = cleanPrompt,
+                    taskLabel = taskType.name,
+                    onAttempt = collect
                 )
-                AiProvider.CLOUDFLARE -> PersonalAiClient.sendCloudflareChat(
-                    context = context,
-                    accountId = keys.cloudflareAccountId,
-                    apiToken = keys.cloudflareApiToken,
-                    history = history,
-                    userMessage = cleanPrompt
-                )
+                AiProvider.CLOUDFLARE -> {
+                    val res = PersonalAiClient.sendCloudflareChat(
+                        context = context,
+                        accountId = keys.cloudflareAccountId,
+                        apiToken = keys.cloudflareApiToken,
+                        history = history,
+                        userMessage = cleanPrompt
+                    )
+                    collect(
+                        when (res) {
+                            is AiResult.Success -> AiAttemptLog(taskType.name, "Cloudflare", CloudflareAiClient.MODEL_TEXT, "200")
+                            is AiResult.Error -> AiAttemptLog(taskType.name, "Cloudflare", CloudflareAiClient.MODEL_TEXT, res.statusCode?.toString() ?: "ERR", res.rawErrorBody.ifBlank { res.message }.take(200))
+                        }
+                    )
+                    res
+                }
                 AiProvider.GEMINI -> PersonalAiClient.sendGeminiChat(
                     context = context,
                     apiKey = keys.geminiApiKey,
                     history = history,
-                    userMessage = cleanPrompt
+                    userMessage = cleanPrompt,
+                    taskLabel = taskType.name,
+                    onAttempt = collect
                 )
                 AiProvider.POLLINATIONS -> continue
             }
@@ -98,6 +133,7 @@ object SharedAiService {
                 is AiResult.Success -> {
                     healthTracker.recordSuccess(provider)
                     Log.i(TAG, "[$taskType] Succeeded via ${provider.displayName}")
+                    onTaskAttempts?.invoke(taskLogs.toList())
                     return@withContext result
                 }
                 is AiResult.Error -> {
@@ -106,7 +142,8 @@ object SharedAiService {
                 }
             }
         }
-        AiResult.Error(FRIENDLY_BUSY_MESSAGE)
+        onTaskAttempts?.invoke(taskLogs.toList())
+        AiResult.Error(FRIENDLY_BUSY_MESSAGE, rawErrorBody = formatDebugReport(taskLogs))
     }
 
     suspend fun runVision(
@@ -115,12 +152,32 @@ object SharedAiService {
         history: List<ChatTurn> = emptyList(),
         question: String,
         imageBytes: ByteArray,
-        mimeType: String = "image/jpeg"
+        mimeType: String = "image/jpeg",
+        taskLabel: String = AiTaskType.VISION.name,
+        extraInfo: String = "",
+        skipResize: Boolean = false,
+        onTaskAttempts: ((List<AiAttemptLog>) -> Unit)? = null
     ): AiResult<String> = withContext(Dispatchers.IO) {
         if (imageBytes.isEmpty()) {
             return@withContext AiResult.Error(FRIENDLY_BUSY_MESSAGE)
         }
-        val cleanQuestion = question.trim().ifBlank { "Describe this image in detail." }
+        // Part A #6: Before sending any image for analysis, resize so longest side <= 1024px, JPEG quality 80.
+        val preparedBytes = if (skipResize) {
+            imageBytes
+        } else {
+            CloudflareAiClient.resizeImageToMaxSide(
+                bytes = imageBytes,
+                maxSide = CloudflareAiClient.MAX_VISION_INPUT_SIDE,
+                quality = CloudflareAiClient.VISION_JPEG_QUALITY
+            )
+        }
+        val cleanQuestion = question.trim().ifBlank { DEFAULT_IMAGE_QUESTION }
+        val taskLogs = mutableListOf<AiAttemptLog>()
+        val collect: (AiAttemptLog) -> Unit = { log ->
+            taskLogs.add(log)
+            recordAttempt(log)
+        }
+
         for (provider in providerOrderFor(AiTaskType.VISION)) {
             if (!hasCredentials(provider, keys)) {
                 Log.i(TAG, "[VISION] Skipping ${provider.displayName}: no key saved")
@@ -128,6 +185,7 @@ object SharedAiService {
             }
             if (healthTracker.isCoolingDown(provider)) {
                 Log.i(TAG, "[VISION] Skipping ${provider.displayName}: cooling down")
+                collect(AiAttemptLog(taskLabel, provider.displayName, "-", "COOLDOWN", "Skipped (2m cooldown)", extraInfo = extraInfo))
                 continue
             }
             val result = when (provider) {
@@ -136,16 +194,10 @@ object SharedAiService {
                     apiKey = keys.groqApiKey,
                     history = history,
                     userMessage = cleanQuestion,
-                    imageBytes = imageBytes,
-                    imageMimeType = mimeType
-                )
-                AiProvider.GEMINI -> PersonalAiClient.sendGeminiChatWithImage(
-                    context = context,
-                    apiKey = keys.geminiApiKey,
-                    history = history,
-                    userMessage = cleanQuestion,
-                    imageBytes = imageBytes,
-                    imageMimeType = mimeType
+                    imageBytes = preparedBytes,
+                    imageMimeType = mimeType,
+                    taskLabel = taskLabel,
+                    onAttempt = collect
                 )
                 AiProvider.CLOUDFLARE -> CloudflareAiClient.sendVision(
                     context = context,
@@ -153,7 +205,20 @@ object SharedAiService {
                     apiToken = keys.cloudflareApiToken,
                     history = history,
                     question = cleanQuestion,
-                    imageBytes = imageBytes
+                    imageBytes = preparedBytes,
+                    taskLabel = taskLabel,
+                    extraInfo = extraInfo,
+                    onAttempt = collect
+                )
+                AiProvider.GEMINI -> PersonalAiClient.sendGeminiChatWithImage(
+                    context = context,
+                    apiKey = keys.geminiApiKey,
+                    history = history,
+                    userMessage = cleanQuestion,
+                    imageBytes = preparedBytes,
+                    imageMimeType = mimeType,
+                    taskLabel = taskLabel,
+                    onAttempt = collect
                 )
                 AiProvider.POLLINATIONS -> continue
             }
@@ -161,6 +226,7 @@ object SharedAiService {
                 is AiResult.Success -> {
                     healthTracker.recordSuccess(provider)
                     Log.i(TAG, "[VISION] Succeeded via ${provider.displayName}")
+                    onTaskAttempts?.invoke(taskLogs.toList())
                     return@withContext result
                 }
                 is AiResult.Error -> {
@@ -169,7 +235,131 @@ object SharedAiService {
                 }
             }
         }
-        AiResult.Error(FRIENDLY_BUSY_MESSAGE)
+        onTaskAttempts?.invoke(taskLogs.toList())
+        AiResult.Error(FRIENDLY_BUSY_MESSAGE, rawErrorBody = formatDebugReport(taskLogs))
+    }
+
+    /**
+     * Part C video understanding:
+     * 1. Sends all extracted frames in ONE multi-image vision request (Groq -> Gemini).
+     * 2. If multi-image fails, sends frames one-by-one (including Cloudflare vision!) to collect
+     *    one-line descriptions, then feeds descriptions + transcript to the chat task for final answer.
+     */
+    suspend fun runVideoUnderstanding(
+        context: Context,
+        keys: SavedAiKeys,
+        history: List<ChatTurn> = emptyList(),
+        payload: ExtractedVideoPayload,
+        userQuestion: String,
+        onTaskAttempts: ((List<AiAttemptLog>) -> Unit)? = null
+    ): AiResult<String> = withContext(Dispatchers.IO) {
+        val frames = payload.framesJpeg
+        val extraMeta = "frames=${frames.size}, tx=${if (payload.transcriptSucceeded) "OK" else "FAIL"}"
+        if (frames.isEmpty()) {
+            val failLog = AiAttemptLog("VIDEO_QA", "Device", "MediaMetadataRetriever", "NO_FRAMES", "No frames extracted", extraInfo = extraMeta)
+            recordAttempt(failLog)
+            onTaskAttempts?.invoke(listOf(failLog))
+            return@withContext AiResult.Error(FRIENDLY_BUSY_MESSAGE, rawErrorBody = failLog.formatDebugLine())
+        }
+
+        val fullPrompt = VideoUnderstandingHelper.buildVideoUnderstandingPrompt(
+            durationSec = payload.durationSec,
+            transcript = payload.transcript,
+            question = userQuestion
+        )
+        val taskLogs = mutableListOf<AiAttemptLog>()
+        val collect: (AiAttemptLog) -> Unit = { log ->
+            val withMeta = if (log.extraInfo.isBlank()) log.copy(extraInfo = extraMeta) else log.copy(extraInfo = "$extraMeta; ${log.extraInfo}")
+            taskLogs.add(withMeta)
+            recordAttempt(withMeta)
+        }
+
+        // Pass 1: All frames together in ONE vision request (Groq -> Gemini)
+        if (hasCredentials(AiProvider.GROQ, keys) && !healthTracker.isCoolingDown(AiProvider.GROQ)) {
+            val groqMulti = GroqClient.sendMultiImageVisionChat(
+                context = context,
+                apiKey = keys.groqApiKey,
+                history = history,
+                userMessage = fullPrompt,
+                imagesBytes = frames,
+                imageMimeType = "image/jpeg",
+                taskLabel = "VIDEO_QA",
+                extraInfo = extraMeta,
+                onAttempt = collect
+            )
+            when (groqMulti) {
+                is AiResult.Success -> {
+                    healthTracker.recordSuccess(AiProvider.GROQ)
+                    onTaskAttempts?.invoke(taskLogs.toList())
+                    return@withContext groqMulti
+                }
+                is AiResult.Error -> healthTracker.recordHttpFailure(AiProvider.GROQ, groqMulti.statusCode)
+            }
+        }
+
+        if (hasCredentials(AiProvider.GEMINI, keys) && !healthTracker.isCoolingDown(AiProvider.GEMINI)) {
+            val geminiMulti = PersonalAiClient.sendGeminiChatWithImages(
+                context = context,
+                apiKey = keys.geminiApiKey,
+                history = history,
+                userMessage = fullPrompt,
+                imagesBytes = frames,
+                imageMimeType = "image/jpeg",
+                taskLabel = "VIDEO_QA",
+                extraInfo = extraMeta,
+                onAttempt = collect
+            )
+            when (geminiMulti) {
+                is AiResult.Success -> {
+                    healthTracker.recordSuccess(AiProvider.GEMINI)
+                    onTaskAttempts?.invoke(taskLogs.toList())
+                    return@withContext geminiMulti
+                }
+                is AiResult.Error -> healthTracker.recordHttpFailure(AiProvider.GEMINI, geminiMulti.statusCode)
+            }
+        }
+
+        // Pass 2: Fallback — send frames one by one, collect 1-line descriptions, then send to Chat task.
+        val descriptions = mutableListOf<String>()
+        frames.forEachIndexed { idx, frameBytes ->
+            val descRes = runVision(
+                context = context,
+                keys = keys,
+                history = emptyList(),
+                question = "Describe frame ${idx + 1} of this video in ONE short sentence.",
+                imageBytes = frameBytes,
+                mimeType = "image/jpeg",
+                taskLabel = "VIDEO_FRAME",
+                extraInfo = "frame=${idx + 1}/${frames.size}, $extraMeta",
+                skipResize = true,
+                onTaskAttempts = { logs -> taskLogs.addAll(logs) }
+            )
+            if (descRes is AiResult.Success && descRes.data.isNotBlank()) {
+                descriptions += "Frame ${idx + 1}: ${descRes.data.trim().replace('\n', ' ')}"
+            }
+        }
+
+        if (descriptions.isNotEmpty()) {
+            val combinedPrompt = buildString {
+                append("Ye ek video ke frames ki descriptions hain, tartib se:\n")
+                append(descriptions.joinToString("\n"))
+                append("\n\n")
+                append(fullPrompt)
+            }
+            val finalRes = runTextTask(
+                context = context,
+                taskType = AiTaskType.CHAT,
+                keys = keys,
+                history = history,
+                prompt = combinedPrompt,
+                onTaskAttempts = { logs -> taskLogs.addAll(logs) }
+            )
+            onTaskAttempts?.invoke(taskLogs.toList())
+            if (finalRes is AiResult.Success) return@withContext finalRes
+        }
+
+        onTaskAttempts?.invoke(taskLogs.toList())
+        AiResult.Error(FRIENDLY_BUSY_MESSAGE, rawErrorBody = formatDebugReport(taskLogs))
     }
 
     suspend fun runImageGenerate(
@@ -177,7 +367,8 @@ object SharedAiService {
         keys: SavedAiKeys,
         prompt: String,
         style: AiImageStyle = AiImageStyle.REAL_PHOTO,
-        size: AiImageSize = AiImageSize.SHORT_9_16
+        size: AiImageSize = AiImageSize.SHORT_9_16,
+        onTaskAttempts: ((List<AiAttemptLog>) -> Unit)? = null
     ): AiResult<Pair<GeneratedImagePayload, String>> = withContext(Dispatchers.IO) {
         val cleanPrompt = prompt.trim()
         if (cleanPrompt.isEmpty()) {
@@ -188,6 +379,11 @@ object SharedAiService {
             cleanPrompt
         } else {
             "$cleanPrompt, ${style.promptHint}"
+        }
+        val taskLogs = mutableListOf<AiAttemptLog>()
+        val collect: (AiAttemptLog) -> Unit = { log ->
+            taskLogs.add(log)
+            recordAttempt(log)
         }
 
         // Order: Cloudflare FLUX.2 klein-4b -> Cloudflare FLUX.1 schnell -> Pollinations classic
@@ -200,12 +396,15 @@ object SharedAiService {
                 prompt = styledPrompt,
                 width = effectiveSize.width,
                 height = effectiveSize.height,
-                inputImageBytes = null
+                inputImageBytes = null,
+                taskLabel = AiTaskType.IMAGE_GENERATE.name,
+                onAttempt = collect
             )
             when (klein4b) {
                 is AiResult.Success -> {
                     healthTracker.recordSuccess(AiProvider.CLOUDFLARE)
                     Log.i(TAG, "[IMAGE_GENERATE] Succeeded via Cloudflare FLUX.2 klein-4b")
+                    onTaskAttempts?.invoke(taskLogs.toList())
                     return@withContext AiResult.Success(klein4b.data to styledPrompt)
                 }
                 is AiResult.Error -> {
@@ -222,10 +421,17 @@ object SharedAiService {
                     englishPrompt = styledPrompt,
                     size = effectiveSize
                 )
+                collect(
+                    when (schnell) {
+                        is AiResult.Success -> AiAttemptLog(AiTaskType.IMAGE_GENERATE.name, "Cloudflare", PersonalAiClient.CLOUDFLARE_IMAGE_MODEL, "200")
+                        is AiResult.Error -> AiAttemptLog(AiTaskType.IMAGE_GENERATE.name, "Cloudflare", PersonalAiClient.CLOUDFLARE_IMAGE_MODEL, schnell.statusCode?.toString() ?: "ERR", schnell.rawErrorBody.ifBlank { schnell.message }.take(200))
+                    }
+                )
                 when (schnell) {
                     is AiResult.Success -> {
                         healthTracker.recordSuccess(AiProvider.CLOUDFLARE)
                         Log.i(TAG, "[IMAGE_GENERATE] Succeeded via Cloudflare FLUX.1 schnell")
+                        onTaskAttempts?.invoke(taskLogs.toList())
                         return@withContext AiResult.Success(schnell.data to styledPrompt)
                     }
                     is AiResult.Error -> {
@@ -245,10 +451,17 @@ object SharedAiService {
                 englishPrompt = styledPrompt,
                 size = effectiveSize
             )
+            collect(
+                when (poll) {
+                    is AiResult.Success -> AiAttemptLog(AiTaskType.IMAGE_GENERATE.name, "Pollinations", "classic", "200")
+                    is AiResult.Error -> AiAttemptLog(AiTaskType.IMAGE_GENERATE.name, "Pollinations", "classic", poll.statusCode?.toString() ?: "ERR", poll.rawErrorBody.ifBlank { poll.message }.take(200))
+                }
+            )
             when (poll) {
                 is AiResult.Success -> {
                     healthTracker.recordSuccess(AiProvider.POLLINATIONS)
                     Log.i(TAG, "[IMAGE_GENERATE] Succeeded via Pollinations")
+                    onTaskAttempts?.invoke(taskLogs.toList())
                     return@withContext AiResult.Success(poll.data to styledPrompt)
                 }
                 is AiResult.Error -> {
@@ -260,7 +473,8 @@ object SharedAiService {
             Log.i(TAG, "[IMAGE_GENERATE] Skipping Pollinations: cooling down")
         }
 
-        AiResult.Error(FRIENDLY_BUSY_MESSAGE)
+        onTaskAttempts?.invoke(taskLogs.toList())
+        AiResult.Error(FRIENDLY_BUSY_MESSAGE, rawErrorBody = formatDebugReport(taskLogs))
     }
 
     suspend fun runImageEdit(
@@ -271,7 +485,8 @@ object SharedAiService {
         size: AiImageSize = AiImageSize.ORIGINAL,
         inputImageBytes: ByteArray,
         mimeType: String = "image/jpeg",
-        inChat: Boolean = false
+        inChat: Boolean = false,
+        onTaskAttempts: ((List<AiAttemptLog>) -> Unit)? = null
     ): AiResult<Pair<GeneratedImagePayload, Pair<Int, Int>>> = withContext(Dispatchers.IO) {
         val cleanPrompt = prompt.trim()
         if (cleanPrompt.isEmpty() || inputImageBytes.isEmpty()) {
@@ -284,6 +499,11 @@ object SharedAiService {
         } else {
             "$cleanPrompt, ${style.promptHint}"
         }
+        val taskLogs = mutableListOf<AiAttemptLog>()
+        val collect: (AiAttemptLog) -> Unit = { log ->
+            taskLogs.add(log)
+            recordAttempt(log)
+        }
 
         // Order: Cloudflare FLUX.2 klein-4b -> Cloudflare FLUX.2 klein-9b -> Gemini (NEVER Groq)
         if (hasCredentials(AiProvider.CLOUDFLARE, keys) && !healthTracker.isCoolingDown(AiProvider.CLOUDFLARE)) {
@@ -295,12 +515,15 @@ object SharedAiService {
                 prompt = editInstruction,
                 width = outW,
                 height = outH,
-                inputImageBytes = inputImageBytes
+                inputImageBytes = inputImageBytes,
+                taskLabel = AiTaskType.IMAGE_EDIT.name,
+                onAttempt = collect
             )
             when (klein4b) {
                 is AiResult.Success -> {
                     healthTracker.recordSuccess(AiProvider.CLOUDFLARE)
                     Log.i(TAG, "[IMAGE_EDIT] Succeeded via Cloudflare FLUX.2 klein-4b")
+                    onTaskAttempts?.invoke(taskLogs.toList())
                     return@withContext AiResult.Success(klein4b.data to (outW to outH))
                 }
                 is AiResult.Error -> {
@@ -318,12 +541,15 @@ object SharedAiService {
                     prompt = editInstruction,
                     width = outW,
                     height = outH,
-                    inputImageBytes = inputImageBytes
+                    inputImageBytes = inputImageBytes,
+                    taskLabel = AiTaskType.IMAGE_EDIT.name,
+                    onAttempt = collect
                 )
                 when (klein9b) {
                     is AiResult.Success -> {
                         healthTracker.recordSuccess(AiProvider.CLOUDFLARE)
                         Log.i(TAG, "[IMAGE_EDIT] Succeeded via Cloudflare FLUX.2 klein-9b")
+                        onTaskAttempts?.invoke(taskLogs.toList())
                         return@withContext AiResult.Success(klein9b.data to (outW to outH))
                     }
                     is AiResult.Error -> {
@@ -357,11 +583,18 @@ object SharedAiService {
                     imageMimeType = mimeType
                 )
             }
+            collect(
+                when (geminiRes) {
+                    is AiResult.Success -> AiAttemptLog(AiTaskType.IMAGE_EDIT.name, "Gemini", "image-edit", "200")
+                    is AiResult.Error -> AiAttemptLog(AiTaskType.IMAGE_EDIT.name, "Gemini", "image-edit", geminiRes.statusCode?.toString() ?: "ERR", geminiRes.rawErrorBody.ifBlank { geminiRes.message }.take(200))
+                }
+            )
             when (geminiRes) {
                 is AiResult.Success -> {
                     healthTracker.recordSuccess(AiProvider.GEMINI)
                     Log.i(TAG, "[IMAGE_EDIT] Succeeded via Gemini")
                     val decodedDims = decodeImageDimensions(geminiRes.data.bytes) ?: (outW to outH)
+                    onTaskAttempts?.invoke(taskLogs.toList())
                     return@withContext AiResult.Success(geminiRes.data to decodedDims)
                 }
                 is AiResult.Error -> {
@@ -373,18 +606,25 @@ object SharedAiService {
             Log.i(TAG, "[IMAGE_EDIT] Skipping Gemini (missing key or cooling down)")
         }
 
-        AiResult.Error(FRIENDLY_BUSY_MESSAGE)
+        onTaskAttempts?.invoke(taskLogs.toList())
+        AiResult.Error(FRIENDLY_BUSY_MESSAGE, rawErrorBody = formatDebugReport(taskLogs))
     }
 
     suspend fun runTranscribe(
         context: Context,
         keys: SavedAiKeys,
-        audioFile: File
+        audioFile: File,
+        onTaskAttempts: ((List<AiAttemptLog>) -> Unit)? = null
     ): AiResult<String> = withContext(Dispatchers.IO) {
         if (!audioFile.exists() || audioFile.length() == 0L) {
             return@withContext AiResult.Error(FRIENDLY_BUSY_MESSAGE)
         }
         val audioBytes by lazy { runCatching { audioFile.readBytes() }.getOrDefault(ByteArray(0)) }
+        val taskLogs = mutableListOf<AiAttemptLog>()
+        val collect: (AiAttemptLog) -> Unit = { log ->
+            taskLogs.add(log)
+            recordAttempt(log)
+        }
 
         for (provider in providerOrderFor(AiTaskType.TRANSCRIBE)) {
             if (!hasCredentials(provider, keys)) {
@@ -393,19 +633,22 @@ object SharedAiService {
             }
             if (healthTracker.isCoolingDown(provider)) {
                 Log.i(TAG, "[TRANSCRIBE] Skipping ${provider.displayName}: cooling down")
+                collect(AiAttemptLog(AiTaskType.TRANSCRIBE.name, provider.displayName, "-", "COOLDOWN", "Skipped (2m cooldown)"))
                 continue
             }
             val result = when (provider) {
                 AiProvider.GROQ -> GroqClient.transcribeAudio(
                     context = context,
                     apiKey = keys.groqApiKey,
-                    audioFile = audioFile
+                    audioFile = audioFile,
+                    onAttempt = collect
                 )
                 AiProvider.CLOUDFLARE -> CloudflareAiClient.transcribeAudio(
                     context = context,
                     accountId = keys.cloudflareAccountId,
                     apiToken = keys.cloudflareApiToken,
-                    audioBytes = audioBytes
+                    audioBytes = audioBytes,
+                    onAttempt = collect
                 )
                 else -> continue
             }
@@ -413,6 +656,7 @@ object SharedAiService {
                 is AiResult.Success -> {
                     healthTracker.recordSuccess(provider)
                     Log.i(TAG, "[TRANSCRIBE] Succeeded via ${provider.displayName}")
+                    onTaskAttempts?.invoke(taskLogs.toList())
                     return@withContext result
                 }
                 is AiResult.Error -> {
@@ -421,10 +665,11 @@ object SharedAiService {
                 }
             }
         }
-        AiResult.Error(FRIENDLY_BUSY_MESSAGE)
+        onTaskAttempts?.invoke(taskLogs.toList())
+        AiResult.Error(FRIENDLY_BUSY_MESSAGE, rawErrorBody = formatDebugReport(taskLogs))
     }
 
-    // --- Structured helpers for Script & Auto Video Editing ---
+    // --- Structured helpers for Script & Auto Video Editing (now with optional reference video summary!) ---
 
     suspend fun generateAutoEditPlan(
         context: Context,
@@ -433,7 +678,9 @@ object SharedAiService {
         style: AiEditStyle,
         assets: List<MediaAsset>,
         targetDurationSec: Int,
-        captionLanguage: String
+        captionLanguage: String,
+        referenceVideoSummary: String = "",
+        onTaskAttempts: ((List<AiAttemptLog>) -> Unit)? = null
     ): AiResult<AiEditPlan> {
         val assetSummary = if (assets.isEmpty()) {
             "No custom clips uploaded yet. Create 3 virtual storyboard decisions using assetId='demo_city' (Cyber Skyline Intro) and assetId='demo_studio' (Creator Studio Shot)."
@@ -442,6 +689,9 @@ object SharedAiService {
                 "- assetId='${it.id}', name='${it.name}', kind=${it.kind.name}, duration=${"%.1f".format(it.durationSec)}s"
             }
         }
+        val videoBlock = if (referenceVideoSummary.isNotBlank()) {
+            "\nReference video understanding (match captions, pacing & effects to what is actually in the video):\n$referenceVideoSummary\n"
+        } else ""
         val prompt = """
             You are a senior video editor at Salman AI Video Studio.
             Return ONLY valid JSON (no markdown fences, no commentary) matching this schema:
@@ -463,7 +713,7 @@ object SharedAiService {
             Project: "$projectName"
             Editing style: ${style.label} (${style.description})
             Target total duration: ~${targetDurationSec}s
-            Caption language: $captionLanguage (if Urdu requested, use Urdu script)
+            Caption language: $captionLanguage (if Urdu requested, use Urdu script)$videoBlock
             Available assets:
             $assetSummary
         """.trimIndent()
@@ -472,7 +722,8 @@ object SharedAiService {
             context = context,
             taskType = AiTaskType.VIDEO_HELP,
             keys = keys,
-            prompt = prompt
+            prompt = prompt,
+            onTaskAttempts = onTaskAttempts
         )
         return when (textRes) {
             is AiResult.Error -> textRes
@@ -481,7 +732,7 @@ object SharedAiService {
                 if (parsed != null) AiResult.Success(parsed)
                 else {
                     Log.w(TAG, "AutoEdit JSON parse failed")
-                    AiResult.Error(FRIENDLY_BUSY_MESSAGE)
+                    AiResult.Error(FRIENDLY_BUSY_MESSAGE, rawErrorBody = "JSON parse failed")
                 }
             }
         }
@@ -492,8 +743,13 @@ object SharedAiService {
         keys: SavedAiKeys,
         topic: String,
         language: String,
-        targetDurationSec: Int
+        targetDurationSec: Int,
+        referenceVideoSummary: String = "",
+        onTaskAttempts: ((List<AiAttemptLog>) -> Unit)? = null
     ): AiResult<List<ScriptScenePlan>> {
+        val videoBlock = if (referenceVideoSummary.isNotBlank()) {
+            "\nReference video understanding (match narration, visual shots & flow to what is actually in the video):\n$referenceVideoSummary\n"
+        } else ""
         val prompt = """
             You are a scriptwriter and director for Salman AI Video Studio.
             Return ONLY valid JSON (no markdown fences, no commentary) with 3 to 6 scenes totaling ~${targetDurationSec}s:
@@ -510,14 +766,15 @@ object SharedAiService {
               ]
             }
             Concept/script: "$topic"
-            Language for narration: $language (if Urdu, write natural Urdu script).
+            Language for narration: $language (if Urdu, write natural Urdu script).$videoBlock
         """.trimIndent()
 
         val textRes = runTextTask(
             context = context,
             taskType = AiTaskType.SCRIPT,
             keys = keys,
-            prompt = prompt
+            prompt = prompt,
+            onTaskAttempts = onTaskAttempts
         )
         return when (textRes) {
             is AiResult.Error -> textRes
@@ -526,7 +783,7 @@ object SharedAiService {
                 if (parsed.isNotEmpty()) AiResult.Success(parsed)
                 else {
                     Log.w(TAG, "Script scenes JSON parse failed")
-                    AiResult.Error(FRIENDLY_BUSY_MESSAGE)
+                    AiResult.Error(FRIENDLY_BUSY_MESSAGE, rawErrorBody = "JSON parse failed")
                 }
             }
         }
@@ -538,7 +795,8 @@ object SharedAiService {
         sourceText: String,
         languageMode: String,
         totalDurationSec: Float,
-        frameBytes: ByteArray? = null
+        frameBytes: ByteArray? = null,
+        onTaskAttempts: ((List<AiAttemptLog>) -> Unit)? = null
     ): AiResult<List<CaptionCue>> {
         val prompt = """
             You are a subtitle specialist for Salman AI Video Studio.
@@ -552,19 +810,19 @@ object SharedAiService {
             Source dialogue / notes: "$sourceText"
         """.trimIndent()
 
-        // If frame attached, try VISION silently; if it fails, continue with VIDEO_HELP so captions never abort.
         val textRes = if (frameBytes != null && frameBytes.isNotEmpty()) {
             val visionRes = runVision(
                 context = context,
                 keys = keys,
                 question = "$prompt\nAlso take inspiration from what is visually happening in the attached frame.",
                 imageBytes = frameBytes,
-                mimeType = "image/jpeg"
+                mimeType = "image/jpeg",
+                onTaskAttempts = onTaskAttempts
             )
             if (visionRes is AiResult.Success) visionRes
-            else runTextTask(context = context, taskType = AiTaskType.VIDEO_HELP, keys = keys, prompt = prompt)
+            else runTextTask(context = context, taskType = AiTaskType.VIDEO_HELP, keys = keys, prompt = prompt, onTaskAttempts = onTaskAttempts)
         } else {
-            runTextTask(context = context, taskType = AiTaskType.VIDEO_HELP, keys = keys, prompt = prompt)
+            runTextTask(context = context, taskType = AiTaskType.VIDEO_HELP, keys = keys, prompt = prompt, onTaskAttempts = onTaskAttempts)
         }
 
         return when (textRes) {
@@ -574,58 +832,79 @@ object SharedAiService {
                 if (cues.isNotEmpty()) AiResult.Success(cues)
                 else {
                     Log.w(TAG, "Captions JSON parse failed")
-                    AiResult.Error(FRIENDLY_BUSY_MESSAGE)
+                    AiResult.Error(FRIENDLY_BUSY_MESSAGE, rawErrorBody = "JSON parse failed")
                 }
             }
         }
     }
 
-    // --- Separate Test Connection methods returning explicit ProviderTestLabel ---
+    // --- Separate Test Connection methods returning explicit label + real status code ---
 
-    suspend fun testGroq(context: Context, apiKey: String): ProviderTestLabel {
-        if (apiKey.isBlank()) return ProviderTestLabel.KEY_MISSING
+    suspend fun testGroqDetailed(context: Context, apiKey: String): TestConnectionResult {
+        if (apiKey.isBlank()) return TestConnectionResult(ProviderTestLabel.KEY_MISSING)
         resetCooldown(AiProvider.GROQ)
-        return when (val res = GroqClient.testConnection(context, apiKey)) {
+        return when (val res = GroqClient.testConnection(context, apiKey, onAttempt = ::recordAttempt)) {
             is AiResult.Success -> {
                 healthTracker.recordSuccess(AiProvider.GROQ)
-                ProviderTestLabel.WORKING
+                TestConnectionResult(ProviderTestLabel.WORKING, statusCode = res.data)
             }
             is AiResult.Error -> {
                 healthTracker.recordHttpFailure(AiProvider.GROQ, res.statusCode)
-                classifyProviderTestError(res, hasKey = true)
+                TestConnectionResult(
+                    label = classifyProviderTestError(res, hasKey = true),
+                    statusCode = res.statusCode,
+                    detail = res.rawErrorBody.take(200)
+                )
             }
         }
     }
 
-    suspend fun testCloudflare(context: Context, accountId: String, apiToken: String): ProviderTestLabel {
-        if (accountId.isBlank() || apiToken.isBlank()) return ProviderTestLabel.KEY_MISSING
+    suspend fun testCloudflareDetailed(context: Context, accountId: String, apiToken: String): TestConnectionResult {
+        if (accountId.isBlank() || apiToken.isBlank()) return TestConnectionResult(ProviderTestLabel.KEY_MISSING)
         resetCooldown(AiProvider.CLOUDFLARE)
-        return when (val res = PersonalAiClient.testCloudflareConnection(context, accountId, apiToken)) {
+        return when (val res = CloudflareAiClient.testTextConnection(context, accountId, apiToken, onAttempt = ::recordAttempt)) {
             is AiResult.Success -> {
                 healthTracker.recordSuccess(AiProvider.CLOUDFLARE)
-                ProviderTestLabel.WORKING
+                TestConnectionResult(ProviderTestLabel.WORKING, statusCode = res.data)
             }
             is AiResult.Error -> {
                 healthTracker.recordHttpFailure(AiProvider.CLOUDFLARE, res.statusCode)
-                classifyProviderTestError(res, hasKey = true)
+                TestConnectionResult(
+                    label = classifyProviderTestError(res, hasKey = true),
+                    statusCode = res.statusCode,
+                    detail = res.rawErrorBody.take(200)
+                )
             }
         }
     }
 
-    suspend fun testGemini(context: Context, apiKey: String): ProviderTestLabel {
-        if (apiKey.isBlank()) return ProviderTestLabel.KEY_MISSING
+    suspend fun testGeminiDetailed(context: Context, apiKey: String): TestConnectionResult {
+        if (apiKey.isBlank()) return TestConnectionResult(ProviderTestLabel.KEY_MISSING)
         resetCooldown(AiProvider.GEMINI)
-        return when (val res = PersonalAiClient.testGeminiConnection(context, apiKey)) {
+        return when (val res = PersonalAiClient.testGeminiConnection(context, apiKey, onAttempt = ::recordAttempt)) {
             is AiResult.Success -> {
                 healthTracker.recordSuccess(AiProvider.GEMINI)
-                ProviderTestLabel.WORKING
+                TestConnectionResult(ProviderTestLabel.WORKING, statusCode = res.data)
             }
             is AiResult.Error -> {
                 healthTracker.recordHttpFailure(AiProvider.GEMINI, res.statusCode)
-                classifyProviderTestError(res, hasKey = true)
+                TestConnectionResult(
+                    label = classifyProviderTestError(res, hasKey = true),
+                    statusCode = res.statusCode,
+                    detail = res.rawErrorBody.take(200)
+                )
             }
         }
     }
+
+    suspend fun testGroq(context: Context, apiKey: String): ProviderTestLabel =
+        testGroqDetailed(context, apiKey).label
+
+    suspend fun testCloudflare(context: Context, accountId: String, apiToken: String): ProviderTestLabel =
+        testCloudflareDetailed(context, accountId, apiToken).label
+
+    suspend fun testGemini(context: Context, apiKey: String): ProviderTestLabel =
+        testGeminiDetailed(context, apiKey).label
 
     // --- Helpers ---
 

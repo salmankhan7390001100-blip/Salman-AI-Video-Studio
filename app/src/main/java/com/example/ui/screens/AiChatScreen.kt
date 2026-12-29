@@ -51,8 +51,18 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Videocam
+import android.widget.MediaController
+import android.widget.VideoView
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.example.ai.PreparedVideoAttachment
+import com.example.ai.VideoUnderstandingHelper
+import com.example.ui.theme.JetBrainsMonoFontFamily
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -125,16 +135,21 @@ fun AiChatScreen(
     sessions: List<AiChatSession>,
     activeSessionId: String?,
     isSending: Boolean,
+    progressLabel: String = "Thinking...",
     errorBanner: AiErrorBanner?,
     hasGeminiKey: Boolean,
     hasAnyChatKey: Boolean = hasGeminiKey,
     attachedImagePath: String? = null,
     isPreparingImage: Boolean = false,
+    attachedVideo: PreparedVideoAttachment? = null,
+    isPreparingVideo: Boolean = false,
     isRecordingVoice: Boolean = false,
     isTranscribingVoice: Boolean = false,
     transcribedDraftText: String? = null,
     onAttachImage: (Uri) -> Unit = {},
     onClearAttachedImage: () -> Unit = {},
+    onAttachVideo: (Uri) -> Unit = {},
+    onClearAttachedVideo: () -> Unit = {},
     onToggleVoiceRecording: () -> Unit = {},
     onConsumeTranscribedDraft: () -> Unit = {},
     onVoicePermissionDenied: () -> Unit = {},
@@ -155,6 +170,7 @@ fun AiChatScreen(
     var inputText by remember { mutableStateOf("") }
     var showHistorySheet by remember { mutableStateOf(false) }
     var copiedMessageId by remember { mutableStateOf<String?>(null) }
+    var playingVideoPath by remember { mutableStateOf<String?>(null) }
     val chatImagePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
@@ -164,6 +180,16 @@ fun AiChatScreen(
         contract = ActivityResultContracts.GetContent()
     ) { uri ->
         if (uri != null) onAttachImage(uri)
+    }
+    val chatVideoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) onAttachVideo(uri)
+    }
+    val fallbackChatVideoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) onAttachVideo(uri)
     }
     val recordAudioPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -330,9 +356,9 @@ fun AiChatScreen(
             }
         }
 
-        // Error banner
+        // Error banner (shows real debug details underneath ONLY when Debug Mode is ON)
         errorBanner?.let { banner ->
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 6.dp)
@@ -340,31 +366,50 @@ fun AiChatScreen(
                     .background(StudioError.copy(alpha = 0.14f))
                     .border(1.dp, StudioError.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
                     .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = StudioError, modifier = Modifier.size(18.dp))
-                Text(
-                    text = banner.message,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = StudioTextPrimary,
-                    modifier = Modifier.weight(1f)
-                )
-                if (banner.isKeyIssue) {
-                    TextButton(onClick = onOpenSettings) {
-                        Text("Settings", color = StudioNeon)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = StudioError, modifier = Modifier.size(18.dp))
+                    Text(
+                        text = banner.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = StudioTextPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (banner.isKeyIssue) {
+                        TextButton(onClick = onOpenSettings) {
+                            Text("Settings", color = StudioNeon)
+                        }
+                    } else if (banner.canRetry) {
+                        TextButton(
+                            onClick = onRetry,
+                            modifier = Modifier.testTag("ai_chat_retry_button")
+                        ) {
+                            Text("Retry", color = StudioNeon)
+                        }
+                    } else {
+                        TextButton(onClick = onDismissError) {
+                            Text("OK", color = StudioTextSecondary)
+                        }
                     }
-                } else if (banner.canRetry) {
-                    TextButton(
-                        onClick = onRetry,
-                        modifier = Modifier.testTag("ai_chat_retry_button")
-                    ) {
-                        Text("Retry", color = StudioNeon)
-                    }
-                } else {
-                    TextButton(onClick = onDismissError) {
-                        Text("OK", color = StudioTextSecondary)
-                    }
+                }
+                if (banner.debugDetails.isNotBlank()) {
+                    Text(
+                        text = banner.debugDetails,
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 10.sp,
+                        lineHeight = 14.sp,
+                        color = StudioTextSecondary,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(StudioSurface)
+                            .padding(8.dp)
+                            .testTag("ai_chat_debug_details")
+                    )
                 }
             }
         }
@@ -418,7 +463,8 @@ fun AiChatScreen(
                         message = msg,
                         copied = copiedMessageId == msg.id,
                         onCopy = { copyText(msg) },
-                        onSaveImage = onSaveImage
+                        onSaveImage = onSaveImage,
+                        onPlayVideo = { path -> playingVideoPath = path }
                     )
                 }
             }
@@ -435,7 +481,7 @@ fun AiChatScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         CircularProgressIndicator(color = StudioNeon, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
-                        Text("Thinking...", style = MaterialTheme.typography.bodyMedium, color = StudioTextSecondary)
+                        Text(progressLabel, style = MaterialTheme.typography.bodyMedium, color = StudioTextSecondary)
                     }
                 }
             }
@@ -491,8 +537,84 @@ fun AiChatScreen(
             }
         }
 
+        // Attached video preview strip (shown when user picks a video)
+        if (attachedVideo != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(StudioPanel)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(56.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(StudioSurface)
+                        .border(1.dp, StudioNeon, RoundedCornerShape(10.dp))
+                        .clickable { playingVideoPath = attachedVideo.videoFile.absolutePath },
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (attachedVideo.thumbnailFile.exists()) {
+                        AsyncImage(
+                            model = attachedVideo.thumbnailFile,
+                            contentDescription = "Attached video preview",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xAA060913)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Video attached • ${VideoUnderstandingHelper.formatDurationMmSs(attachedVideo.durationSec)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = StudioNeon,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "Tap Send to analyze frames & audio",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StudioTextMuted,
+                        maxLines = 1
+                    )
+                }
+                IconButton(
+                    onClick = onClearAttachedVideo,
+                    modifier = Modifier.testTag("ai_chat_remove_video_button")
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clip(CircleShape)
+                            .background(StudioSurface)
+                            .border(1.dp, StudioBorder, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Remove attached video",
+                            tint = StudioTextPrimary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+            }
+        }
+
         // Bottom input bar
-        val canSend = (inputText.isNotBlank() || !attachedImagePath.isNullOrBlank()) && !isSending && !isPreparingImage
+        val canSend = (inputText.isNotBlank() || !attachedImagePath.isNullOrBlank() || attachedVideo != null) &&
+            !isSending && !isPreparingImage && !isPreparingVideo
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -508,7 +630,7 @@ fun AiChatScreen(
                     .clip(CircleShape)
                     .background(StudioSurface)
                     .border(1.dp, if (attachedImagePath != null) StudioNeon else StudioBorder, CircleShape)
-                    .clickable(enabled = !isSending && !isPreparingImage) {
+                    .clickable(enabled = !isSending && !isPreparingImage && !isPreparingVideo) {
                         runCatching {
                             chatImagePicker.launch(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
@@ -532,6 +654,41 @@ fun AiChatScreen(
                         contentDescription = "Attach image from gallery",
                         tint = StudioNeon,
                         modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+
+            // Video attach button (Part C)
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(StudioSurface)
+                    .border(1.dp, if (attachedVideo != null) StudioNeon else StudioBorder, CircleShape)
+                    .clickable(enabled = !isSending && !isPreparingImage && !isPreparingVideo) {
+                        runCatching {
+                            chatVideoPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                            )
+                        }.onFailure {
+                            runCatching { fallbackChatVideoPicker.launch("video/*") }
+                        }
+                    }
+                    .testTag("ai_chat_attach_video_button"),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isPreparingVideo) {
+                    CircularProgressIndicator(
+                        color = StudioNeon,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(18.dp)
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.Videocam,
+                        contentDescription = "Attach video from gallery",
+                        tint = StudioNeon,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
@@ -722,6 +879,51 @@ fun AiChatScreen(
             }
         }
     }
+    playingVideoPath?.let { path ->
+        val file = File(path)
+        if (file.exists()) {
+            Dialog(
+                onDismissRequest = { playingVideoPath = null },
+                properties = DialogProperties(usePlatformDefaultWidth = false)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0xF5060913))
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
+                ) {
+                    AndroidView(
+                        factory = { ctx ->
+                            VideoView(ctx).apply {
+                                val controller = MediaController(ctx)
+                                controller.setAnchorView(this)
+                                setMediaController(controller)
+                                setVideoURI(Uri.fromFile(file))
+                                setOnPreparedListener { mp ->
+                                    mp.isLooping = false
+                                    start()
+                                }
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.Center)
+                    )
+                    IconButton(
+                        onClick = { playingVideoPath = null },
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(12.dp)
+                            .clip(CircleShape)
+                            .background(Color(0x99111A2E))
+                    ) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Close video player", tint = Color.White)
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -729,7 +931,8 @@ private fun ChatBubbleItem(
     message: AiChatMessage,
     copied: Boolean,
     onCopy: () -> Unit,
-    onSaveImage: (String) -> Unit
+    onSaveImage: (String) -> Unit,
+    onPlayVideo: (String) -> Unit
 ) {
     val isUser = message.role == "user"
     val isRtl = message.isRtl || containsUrduOrArabic(message.text)
@@ -763,9 +966,62 @@ private fun ChatBubbleItem(
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            val videoPath = message.videoPath
+            val hasExistingVideo = !videoPath.isNullOrBlank() && File(videoPath).exists()
             val imagePath = message.imagePath
             val hasExistingImage = !imagePath.isNullOrBlank() && File(imagePath).exists()
-            if (hasExistingImage) {
+            if (hasExistingVideo) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(190.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(StudioSurface)
+                        .clickable { onPlayVideo(videoPath!!) }
+                        .testTag("chat_video_bubble_thumbnail")
+                ) {
+                    if (hasExistingImage) {
+                        AsyncImage(
+                            model = File(imagePath!!),
+                            contentDescription = "Attached video thumbnail",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(52.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xB3060913)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = "Play video",
+                            tint = Color.White,
+                            modifier = Modifier.size(30.dp)
+                        )
+                    }
+                    if (message.videoDurationSec > 0) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(8.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color(0xBB060913))
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = VideoUnderstandingHelper.formatDurationMmSs(message.videoDurationSec),
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 11.sp,
+                                color = Color.White
+                            )
+                        }
+                    }
+                }
+            } else if (hasExistingImage) {
                 AsyncImage(
                     model = File(imagePath!!),
                     contentDescription = if (isUser) "Attached image" else "AI generated image",

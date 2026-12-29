@@ -410,41 +410,59 @@ fun AiImageScreen(
                 }
             }
 
-            // Error banner
+            // Error banner (shows real debug details underneath ONLY when Debug Mode is ON)
             errorBanner?.let { banner ->
                 item {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
                             .background(StudioError.copy(alpha = 0.14f))
                             .border(1.dp, StudioError.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
                             .padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = StudioError, modifier = Modifier.size(20.dp))
-                        Text(
-                            text = banner.message,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = StudioTextPrimary,
-                            modifier = Modifier.weight(1f)
-                        )
-                        if (banner.isKeyIssue) {
-                            TextButton(onClick = onOpenSettings) {
-                                Text("Settings", color = StudioNeon)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = StudioError, modifier = Modifier.size(20.dp))
+                            Text(
+                                text = banner.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = StudioTextPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (banner.isKeyIssue) {
+                                TextButton(onClick = onOpenSettings) {
+                                    Text("Settings", color = StudioNeon)
+                                }
+                            } else if (banner.canRetry) {
+                                TextButton(
+                                    onClick = onRetry,
+                                    modifier = Modifier.testTag("ai_image_retry_button")
+                                ) {
+                                    Text("Retry", color = StudioNeon)
+                                }
+                            } else {
+                                TextButton(onClick = onDismissError) {
+                                    Text("OK", color = StudioTextSecondary)
+                                }
                             }
-                        } else if (banner.canRetry) {
-                            TextButton(
-                                onClick = onRetry,
-                                modifier = Modifier.testTag("ai_image_retry_button")
-                            ) {
-                                Text("Retry", color = StudioNeon)
-                            }
-                        } else {
-                            TextButton(onClick = onDismissError) {
-                                Text("OK", color = StudioTextSecondary)
-                            }
+                        }
+                        if (banner.debugDetails.isNotBlank()) {
+                            Text(
+                                text = banner.debugDetails,
+                                fontFamily = com.example.ui.theme.JetBrainsMonoFontFamily,
+                                fontSize = 10.sp,
+                                lineHeight = 14.sp,
+                                color = StudioTextSecondary,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(StudioSurface)
+                                    .padding(8.dp)
+                            )
                         }
                     }
                 }

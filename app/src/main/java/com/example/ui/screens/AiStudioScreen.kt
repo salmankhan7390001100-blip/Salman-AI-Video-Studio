@@ -1,6 +1,10 @@
 package com.example.ui.screens
 
+import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -28,11 +32,13 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.MovieCreation
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -54,13 +60,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.example.ai.AiImageSize
+import com.example.ai.PreparedVideoAttachment
+import com.example.ai.VideoUnderstandingHelper
 import com.example.model.AiEditPlan
 import com.example.model.AiEditStyle
 import com.example.model.CaptionCue
@@ -96,6 +107,10 @@ fun AiStudioScreen(
     scriptScenes: List<ScriptScenePlan>,
     scriptSceneAssets: Map<String, MediaAsset> = emptyMap(),
     captionCues: List<CaptionCue>,
+    referenceVideo: PreparedVideoAttachment? = null,
+    isPreparingReferenceVideo: Boolean = false,
+    onAttachReferenceVideo: (Uri) -> Unit = {},
+    onClearReferenceVideo: () -> Unit = {},
     onBack: () -> Unit,
     onSelectTab: (AiToolTab) -> Unit,
     onRunAutoEdit: (AiEditStyle, Int, String) -> Unit,
@@ -117,6 +132,24 @@ fun AiStudioScreen(
     var sceneImageRatio by remember { mutableStateOf(AiImageSize.SHORT_9_16) }
     var dialogueInput by remember { mutableStateOf("") }
     var attachFrame by remember { mutableStateOf(true) }
+
+    val refVideoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) onAttachReferenceVideo(uri)
+    }
+    val fallbackRefVideoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) onAttachReferenceVideo(uri)
+    }
+    val launchRefVideoPicker: () -> Unit = {
+        runCatching {
+            refVideoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+        }.onFailure {
+            runCatching { fallbackRefVideoPicker.launch("video/*") }
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -188,28 +221,51 @@ fun AiStudioScreen(
                             Spacer(modifier = Modifier.width(12.dp))
                             Text(aiTaskState.label, style = MaterialTheme.typography.bodyMedium, color = StudioNeon)
                         }
-                        is AiTaskState.Error -> Row(
+                        is AiTaskState.Error -> Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(StudioError.copy(alpha = 0.14f))
                                 .border(1.dp, StudioError, RoundedCornerShape(14.dp))
                                 .padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = StudioError)
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Text(
-                                text = aiTaskState.message,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = StudioTextPrimary,
-                                modifier = Modifier.weight(1f)
-                            )
-                            TextButton(
-                                onClick = onRetry,
-                                modifier = Modifier.testTag("ai_studio_retry_button")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("Retry", color = StudioNeon)
+                                Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = StudioError)
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(
+                                    text = aiTaskState.message,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = StudioTextPrimary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(
+                                    onClick = onRetry,
+                                    modifier = Modifier.testTag("ai_studio_retry_button")
+                                ) {
+                                    Text("Retry", color = StudioNeon)
+                                }
+                            }
+                            if (aiTaskState.debugDetails.isNotBlank()) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(StudioBg.copy(alpha = 0.85f))
+                                        .border(0.5.dp, StudioBorder, RoundedCornerShape(8.dp))
+                                        .padding(8.dp)
+                                ) {
+                                    Text(
+                                        text = aiTaskState.debugDetails,
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontSize = 10.sp,
+                                        lineHeight = 14.sp,
+                                        color = StudioTextSecondary
+                                    )
+                                }
                             }
                         }
                         is AiTaskState.Success -> Row(
@@ -259,11 +315,19 @@ fun AiStudioScreen(
                         }
                     }
                     item {
+                        ReferenceVideoPickerRow(
+                            video = referenceVideo,
+                            isPreparing = isPreparingReferenceVideo,
+                            onPick = launchRefVideoPicker,
+                            onClear = onClearReferenceVideo,
+                            testTagPrefix = "auto_edit"
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
                         NeonActionButton(
                             text = "Generate AI Auto Edit",
                             icon = Icons.Rounded.AutoFixHigh,
                             onClick = { onRunAutoEdit(selectedStyle, targetDuration, captionLang) },
-                            enabled = aiTaskState !is AiTaskState.Loading,
+                            enabled = aiTaskState !is AiTaskState.Loading && !isPreparingReferenceVideo,
                             modifier = Modifier.fillMaxWidth().testTag("run_auto_edit_button")
                         )
                     }
@@ -356,11 +420,19 @@ fun AiStudioScreen(
                         }
                     }
                     item {
+                        ReferenceVideoPickerRow(
+                            video = referenceVideo,
+                            isPreparing = isPreparingReferenceVideo,
+                            onPick = launchRefVideoPicker,
+                            onClear = onClearReferenceVideo,
+                            testTagPrefix = "script"
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
                         NeonActionButton(
                             text = "Generate Storyboard Scenes",
                             icon = Icons.Rounded.MovieCreation,
                             onClick = { onRunScript(scriptTopic, captionLang, targetDuration) },
-                            enabled = aiTaskState !is AiTaskState.Loading,
+                            enabled = aiTaskState !is AiTaskState.Loading && !isPreparingReferenceVideo,
                             modifier = Modifier.fillMaxWidth().testTag("run_script_button")
                         )
                     }
@@ -479,11 +551,19 @@ fun AiStudioScreen(
                         }
                     }
                     item {
+                        ReferenceVideoPickerRow(
+                            video = referenceVideo,
+                            isPreparing = isPreparingReferenceVideo,
+                            onPick = launchRefVideoPicker,
+                            onClear = onClearReferenceVideo,
+                            testTagPrefix = "captions"
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
                         NeonActionButton(
                             text = "Generate Timecoded Captions",
                             icon = Icons.Rounded.Subtitles,
                             onClick = { onRunCaptions(dialogueInput, captionLang, attachFrame) },
-                            enabled = aiTaskState !is AiTaskState.Loading,
+                            enabled = aiTaskState !is AiTaskState.Loading && !isPreparingReferenceVideo,
                             modifier = Modifier.fillMaxWidth().testTag("run_captions_button")
                         )
                     }
@@ -530,3 +610,125 @@ fun AiStudioScreen(
         }
     }
 }
+
+@Composable
+private fun ReferenceVideoPickerRow(
+    video: PreparedVideoAttachment?,
+    isPreparing: Boolean,
+    onPick: () -> Unit,
+    onClear: () -> Unit,
+    testTagPrefix: String
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(StudioPanel)
+            .border(1.dp, if (video != null) StudioNeon.copy(alpha = 0.6f) else StudioBorder, RoundedCornerShape(12.dp))
+            .clickable(enabled = !isPreparing && video == null, onClick = onPick)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .testTag("${testTagPrefix}_ref_video_row"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        when {
+            isPreparing -> {
+                CircularProgressIndicator(color = StudioNeon, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
+                Text(
+                    text = "Preparing reference video...",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = StudioNeon,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            video != null -> {
+                Box(
+                    modifier = Modifier
+                        .size(width = 52.dp, height = 40.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(StudioSurface),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (video.thumbnailFile.exists()) {
+                        AsyncImage(
+                            model = video.thumbnailFile,
+                            contentDescription = "Reference video thumbnail",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Icon(Icons.Rounded.Videocam, contentDescription = null, tint = StudioNeon)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(2.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(Color.Black.copy(alpha = 0.72f))
+                            .padding(horizontal = 3.dp, vertical = 1.dp)
+                    ) {
+                        Text(
+                            text = VideoUnderstandingHelper.formatDurationMmSs(video.durationSec),
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 8.sp,
+                            color = Color.White
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Reference video attached",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = StudioNeon,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${VideoUnderstandingHelper.formatDurationMmSs(video.durationSec)} • AI will match real video content",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = StudioTextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(
+                    onClick = onClear,
+                    modifier = Modifier.testTag("${testTagPrefix}_ref_video_clear")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Remove reference video",
+                        tint = StudioTextSecondary
+                    )
+                }
+            }
+            else -> {
+                Icon(
+                    imageVector = Icons.Rounded.Videocam,
+                    contentDescription = "Attach reference video",
+                    tint = StudioNeon,
+                    modifier = Modifier.size(22.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Reference video (optional)",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = StudioTextPrimary
+                    )
+                    Text(
+                        text = "Attach a clip (≤ 3 min, ≤ 100MB) so AI matches real scenes & speech",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = StudioTextMuted
+                    )
+                }
+                TextButton(
+                    onClick = onPick,
+                    modifier = Modifier.testTag("${testTagPrefix}_ref_video_pick")
+                ) {
+                    Text("Attach", color = StudioNeon)
+                }
+            }
+        }
+    }
+}
+

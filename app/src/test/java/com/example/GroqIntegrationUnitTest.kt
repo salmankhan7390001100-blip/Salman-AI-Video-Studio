@@ -20,16 +20,15 @@ class GroqIntegrationUnitTest {
         assertEquals(
             listOf(
                 "openai/gpt-oss-120b",
-                "llama-3.3-70b-versatile",
-                "llama-3.1-8b-instant"
+                "openai/gpt-oss-20b",
+                "qwen/qwen3.8-27b"
             ),
             GroqClient.GROQ_CHAT_MODELS
         )
         assertEquals(
             listOf(
-                "qwen/qwen3.6-27b",
-                "meta-llama/llama-4-scout-17b-16e-instruct",
-                "meta-llama/llama-4-maverick-17b-128e-instruct"
+                "qwen/qwen3.8-27b",
+                "meta-models/muse-spark-open"
             ),
             GroqClient.GROQ_VISION_MODELS
         )
@@ -61,13 +60,13 @@ class GroqIntegrationUnitTest {
     @Test
     fun groqVisionPayload_usesRequiredContentArrayFormat() {
         val payload = GroqClient.buildVisionPayload(
-            model = "qwen/qwen3.6-27b",
+            model = "qwen/qwen3.8-27b",
             history = emptyList(),
             question = "What is in this photo?",
             imageBase64 = "YWJjMTIz",
             imageMimeType = "image/jpeg"
         )
-        assertEquals("qwen/qwen3.6-27b", payload.getString("model"))
+        assertEquals("qwen/qwen3.8-27b", payload.getString("model"))
         val userMsg = payload.getJSONArray("messages").getJSONObject(1)
         assertEquals("user", userMsg.getString("role"))
         val content = userMsg.getJSONArray("content")
@@ -79,6 +78,25 @@ class GroqIntegrationUnitTest {
             "data:image/jpeg;base64,YWJjMTIz",
             content.getJSONObject(1).getJSONObject("image_url").getString("url")
         )
+    }
+
+    @Test
+    fun groqMultiImageVisionPayload_includesAllFramesInOrder() {
+        val payload = GroqClient.buildMultiImageVisionPayload(
+            model = "qwen/qwen3.8-27b",
+            history = emptyList(),
+            question = "Describe this video",
+            imagesBase64 = listOf("ZnJhbWUx", "ZnJhbWUy", "ZnJhbWUz"),
+            imageMimeType = "image/jpeg"
+        )
+        assertEquals("qwen/qwen3.8-27b", payload.getString("model"))
+        val userMsg = payload.getJSONArray("messages").getJSONObject(1)
+        val content = userMsg.getJSONArray("content")
+        assertEquals(4, content.length())
+        assertEquals("text", content.getJSONObject(0).getString("type"))
+        assertEquals("data:image/jpeg;base64,ZnJhbWUx", content.getJSONObject(1).getJSONObject("image_url").getString("url"))
+        assertEquals("data:image/jpeg;base64,ZnJhbWUy", content.getJSONObject(2).getJSONObject("image_url").getString("url"))
+        assertEquals("data:image/jpeg;base64,ZnJhbWUz", content.getJSONObject(3).getJSONObject("image_url").getString("url"))
     }
 
     @Test

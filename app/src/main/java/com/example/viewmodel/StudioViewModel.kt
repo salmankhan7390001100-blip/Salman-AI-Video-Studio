@@ -11,10 +11,15 @@ import android.webkit.MimeTypeMap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import android.graphics.Bitmap
+import com.example.ai.AiAttemptLog
 import com.example.ai.AiImageSize
 import com.example.ai.AiKeyStore
 import com.example.ai.AiResult
+import com.example.ai.PreparedVideoAttachment
+import com.example.ai.SavedAiKeys
 import com.example.ai.SharedAiService
+import com.example.ai.VideoPrepareResult
+import com.example.ai.VideoUnderstandingHelper
 import com.example.audio.AudioTools
 import com.example.audio.SoundEffectPreset
 import java.io.ByteArrayOutputStream
@@ -89,7 +94,7 @@ enum class AiToolTab(val label: String) {
 sealed interface AiTaskState {
     data object Idle : AiTaskState
     data class Loading(val label: String) : AiTaskState
-    data class Error(val message: String) : AiTaskState
+    data class Error(val message: String, val debugDetails: String = "") : AiTaskState
     data class Success(val message: String) : AiTaskState
 }
 
@@ -169,6 +174,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _captionCues = MutableStateFlow<List<CaptionCue>>(emptyList())
     val captionCues: StateFlow<List<CaptionCue>> = _captionCues.asStateFlow()
+
+    private val _referenceVideo = MutableStateFlow<PreparedVideoAttachment?>(null)
+    val referenceVideo: StateFlow<PreparedVideoAttachment?> = _referenceVideo.asStateFlow()
+
+    private val _isPreparingReferenceVideo = MutableStateFlow(false)
+    val isPreparingReferenceVideo: StateFlow<Boolean> = _isPreparingReferenceVideo.asStateFlow()
 
     // Export state
     private val _showExportSheet = MutableStateFlow(false)
@@ -1179,13 +1190,87 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         lastAiRetryAction?.invoke()
     }
 
+    fun attachReferenceVideo(uri: Uri) {
+        viewModelScope.launch {
+            _isPreparingReferenceVideo.value = true
+            _aiTaskState.value = AiTaskState.Idle
+            val res = VideoUnderstandingHelper.prepareVideoFromUri(
+                context = getApplication(),
+                uri = uri,
+                folderName = "ai_studio_refs"
+            )
+            _isPreparingReferenceVideo.value = false
+            when (res) {
+                is VideoPrepareResult.Success -> _referenceVideo.value = res.video
+                is VideoPrepareResult.Error -> {
+                    _aiTaskState.value = AiTaskState.Error(res.message)
+                }
+            }
+        }
+    }
+
+    fun clearReferenceVideo() {
+        _referenceVideo.value = null
+    }
+
+    private fun buildStudioError(
+        friendlyMessage: String = SharedAiService.FRIENDLY_BUSY_MESSAGE,
+        debugLogs: List<AiAttemptLog> = emptyList()
+    ): AiTaskState.Error {
+        val details = if (keyStore.isDebugModeEnabled() && debugLogs.isNotEmpty()) {
+            SharedAiService.formatDebugReport(debugLogs)
+        } else ""
+        return AiTaskState.Error(friendlyMessage, details)
+    }
+
+    private suspend fun analyzeReferenceVideo(
+        refVideo: PreparedVideoAttachment,
+        keys: SavedAiKeys,
+        question: String,
+        collectedLogs: MutableList<AiAttemptLog>
+    ): String {
+        _aiTaskState.value = AiTaskState.Loading("Video parh raha hoon...")
+        val payload = VideoUnderstandingHelper.extractFramesAndTranscript(
+            context = getApplication(),
+            videoFile = refVideo.videoFile,
+            keys = keys
+        )
+        _aiTaskState.value = AiTaskState.Loading("Samajh raha hoon...")
+        val summaryRes = SharedAiService.runVideoUnderstanding(
+            context = getApplication(),
+            keys = keys,
+            payload = payload,
+            userQuestion = question,
+            onTaskAttempts = { logs -> collectedLogs.addAll(logs) }
+        )
+        val parts = mutableListOf<String>()
+        if (payload.transcript.isNotBlank()) {
+            parts += "Transcript: ${payload.transcript.trim()}"
+        }
+        if (summaryRes is AiResult.Success && summaryRes.data.isNotBlank()) {
+            parts += "Visual & content summary (${payload.durationSec}s): ${summaryRes.data.trim()}"
+        }
+        return parts.joinToString("\n")
+    }
+
     fun runAutoEdit(style: AiEditStyle, targetDurationSec: Int, captionLanguage: String) {
         val proj = _activeProject.value ?: return
         lastAiRetryAction = { runAutoEdit(style, targetDurationSec, captionLanguage) }
         viewModelScope.launch {
             _aiTaskState.value = AiTaskState.Loading("Crafting your ${style.label} edit...")
+            val attemptLogs = mutableListOf<AiAttemptLog>()
             try {
                 val keys = keyStore.loadKeys()
+                val refVideo = _referenceVideo.value
+                val refSummary = if (refVideo != null) {
+                    analyzeReferenceVideo(
+                        refVideo = refVideo,
+                        keys = keys,
+                        question = "Summarize what happens visually and verbally in each part of this video so we can plan accurate cuts, effects, and captions.",
+                        collectedLogs = attemptLogs
+                    )
+                } else ""
+                _aiTaskState.value = AiTaskState.Loading("Crafting your ${style.label} edit...")
                 val res = SharedAiService.generateAutoEditPlan(
                     context = getApplication(),
                     keys = keys,
@@ -1193,7 +1278,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     style = style,
                     assets = proj.mediaAssets,
                     targetDurationSec = targetDurationSec,
-                    captionLanguage = captionLanguage
+                    captionLanguage = captionLanguage,
+                    referenceVideoSummary = refSummary,
+                    onTaskAttempts = { logs -> attemptLogs.addAll(logs) }
                 )
                 when (res) {
                     is AiResult.Success -> {
@@ -1202,17 +1289,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         _aiTaskState.value = AiTaskState.Success("Generated ${res.data.decisions.size} smart editing decisions")
                     }
                     is AiResult.Error -> {
-                        _aiTaskState.value = AiTaskState.Error(SharedAiService.FRIENDLY_BUSY_MESSAGE)
+                        _aiTaskState.value = buildStudioError(debugLogs = attemptLogs)
                     }
                 }
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "Auto Edit timed out", e)
-                _aiTaskState.value = AiTaskState.Error(SharedAiService.FRIENDLY_BUSY_MESSAGE)
+                _aiTaskState.value = buildStudioError(debugLogs = attemptLogs)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Auto Edit failed", e)
-                _aiTaskState.value = AiTaskState.Error(SharedAiService.FRIENDLY_BUSY_MESSAGE)
+                _aiTaskState.value = buildStudioError(debugLogs = attemptLogs)
             }
         }
     }
@@ -1298,21 +1385,36 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun runScriptToVideo(topic: String, language: String, targetDurationSec: Int) {
-        if (topic.isBlank()) {
-            _aiTaskState.value = AiTaskState.Error("Enter a video topic or script first.")
+        val hasRefVideo = _referenceVideo.value != null
+        if (topic.isBlank() && !hasRefVideo) {
+            _aiTaskState.value = AiTaskState.Error("Enter a video topic or attach a reference video first.")
             return
         }
         lastAiRetryAction = { runScriptToVideo(topic, language, targetDurationSec) }
         viewModelScope.launch {
             _aiTaskState.value = AiTaskState.Loading("Writing scenes & narration...")
+            val attemptLogs = mutableListOf<AiAttemptLog>()
             try {
                 val keys = keyStore.loadKeys()
+                val refVideo = _referenceVideo.value
+                val refSummary = if (refVideo != null) {
+                    analyzeReferenceVideo(
+                        refVideo = refVideo,
+                        keys = keys,
+                        question = "Describe the scenes, people, objects, actions, and spoken message of this video so we can write a matching script.",
+                        collectedLogs = attemptLogs
+                    )
+                } else ""
+                val effectiveTopic = topic.trim().ifBlank { "Write a script matching the attached reference video." }
+                _aiTaskState.value = AiTaskState.Loading("Writing scenes & narration...")
                 val res = SharedAiService.generateScriptScenes(
                     context = getApplication(),
                     keys = keys,
-                    topic = topic.trim(),
+                    topic = effectiveTopic,
                     language = language,
-                    targetDurationSec = targetDurationSec
+                    targetDurationSec = targetDurationSec,
+                    referenceVideoSummary = refSummary,
+                    onTaskAttempts = { logs -> attemptLogs.addAll(logs) }
                 )
                 when (res) {
                     is AiResult.Success -> {
@@ -1322,17 +1424,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         _aiTaskState.value = AiTaskState.Success("Generated ${res.data.size} storyboard scenes")
                     }
                     is AiResult.Error -> {
-                        _aiTaskState.value = AiTaskState.Error(SharedAiService.FRIENDLY_BUSY_MESSAGE)
+                        _aiTaskState.value = buildStudioError(debugLogs = attemptLogs)
                     }
                 }
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "Script-to-Video timed out", e)
-                _aiTaskState.value = AiTaskState.Error(SharedAiService.FRIENDLY_BUSY_MESSAGE)
+                _aiTaskState.value = buildStudioError(debugLogs = attemptLogs)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Script-to-Video failed", e)
-                _aiTaskState.value = AiTaskState.Error(SharedAiService.FRIENDLY_BUSY_MESSAGE)
+                _aiTaskState.value = buildStudioError(debugLogs = attemptLogs)
             }
         }
     }
@@ -1473,16 +1575,30 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun runCaptionGenerator(sourceText: String, languageMode: String, attachCurrentFrame: Boolean) {
         val proj = _activeProject.value ?: return
         val hasAudioAsset = proj.mediaAssets.any { it.kind == MediaKind.AUDIO && it.uriString.isNotBlank() }
-        if (sourceText.isBlank() && !hasAudioAsset) {
-            _aiTaskState.value = AiTaskState.Error("Enter dialogue text or scene notes to generate captions.")
+        val refVideo = _referenceVideo.value
+        if (sourceText.isBlank() && !hasAudioAsset && refVideo == null) {
+            _aiTaskState.value = AiTaskState.Error("Enter dialogue text, attach a reference video, or add audio to generate captions.")
             return
         }
         lastAiRetryAction = { runCaptionGenerator(sourceText, languageMode, attachCurrentFrame) }
         viewModelScope.launch {
             _aiTaskState.value = AiTaskState.Loading("Generating timecoded captions...")
+            val attemptLogs = mutableListOf<AiAttemptLog>()
             try {
                 val keys = keyStore.loadKeys()
                 var effectiveText = sourceText.trim()
+
+                if (refVideo != null) {
+                    val refSummary = analyzeReferenceVideo(
+                        refVideo = refVideo,
+                        keys = keys,
+                        question = "Describe what is shown and spoken in this video so subtitles match the real video content.",
+                        collectedLogs = attemptLogs
+                    )
+                    if (refSummary.isNotBlank()) {
+                        effectiveText = if (effectiveText.isBlank()) refSummary else "$effectiveText\n\n$refSummary"
+                    }
+                }
 
                 // If user left dialogue blank and project has an audio file, transcribe it via SharedAiService first.
                 if (effectiveText.isEmpty() && hasAudioAsset) {
@@ -1504,7 +1620,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         }
                     }
                     if (audioFile != null && audioFile.exists() && audioFile.length() > 0L) {
-                        val txRes = SharedAiService.runTranscribe(getApplication(), keys, audioFile)
+                        val txRes = SharedAiService.runTranscribe(
+                            context = getApplication(),
+                            keys = keys,
+                            audioFile = audioFile,
+                            onTaskAttempts = { logs -> attemptLogs.addAll(logs) }
+                        )
                         if (txRes is AiResult.Success) {
                             effectiveText = txRes.data
                         }
@@ -1513,7 +1634,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         }
                     }
                     if (effectiveText.isEmpty()) {
-                        _aiTaskState.value = AiTaskState.Error(SharedAiService.FRIENDLY_BUSY_MESSAGE)
+                        _aiTaskState.value = buildStudioError(debugLogs = attemptLogs)
                         return@launch
                     }
                 }
@@ -1543,7 +1664,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     sourceText = effectiveText,
                     languageMode = languageMode,
                     totalDurationSec = proj.totalDurationSec.coerceAtLeast(8f),
-                    frameBytes = frameBytes
+                    frameBytes = frameBytes,
+                    onTaskAttempts = { logs -> attemptLogs.addAll(logs) }
                 )
                 when (res) {
                     is AiResult.Success -> {
@@ -1552,17 +1674,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         _aiTaskState.value = AiTaskState.Success("Generated ${res.data.size} timecoded captions")
                     }
                     is AiResult.Error -> {
-                        _aiTaskState.value = AiTaskState.Error(SharedAiService.FRIENDLY_BUSY_MESSAGE)
+                        _aiTaskState.value = buildStudioError(debugLogs = attemptLogs)
                     }
                 }
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "Captions timed out", e)
-                _aiTaskState.value = AiTaskState.Error(SharedAiService.FRIENDLY_BUSY_MESSAGE)
+                _aiTaskState.value = buildStudioError(debugLogs = attemptLogs)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Captions failed", e)
-                _aiTaskState.value = AiTaskState.Error(SharedAiService.FRIENDLY_BUSY_MESSAGE)
+                _aiTaskState.value = buildStudioError(debugLogs = attemptLogs)
             }
         }
     }

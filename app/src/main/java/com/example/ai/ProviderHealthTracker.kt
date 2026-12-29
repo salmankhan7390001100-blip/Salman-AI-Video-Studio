@@ -2,6 +2,7 @@ package com.example.ai
 
 import android.util.Log
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 
 enum class AiProvider(val displayName: String) {
     GROQ("Groq"),
@@ -24,12 +25,44 @@ enum class ProviderTestLabel(val text: String) {
     WORKING("Working"),
     KEY_MISSING("Key missing"),
     KEY_WRONG("Key wrong"),
-    SERVER_BUSY("Server busy try later")
+    SERVER_BUSY("Server busy")
+}
+
+data class TestConnectionResult(
+    val label: ProviderTestLabel,
+    val statusCode: Int? = null,
+    val detail: String = ""
+) {
+    val displayText: String
+        get() = when (label) {
+            ProviderTestLabel.KEY_MISSING -> label.text
+            ProviderTestLabel.WORKING -> if (statusCode != null) "${label.text} ($statusCode)" else label.text
+            ProviderTestLabel.KEY_WRONG,
+            ProviderTestLabel.SERVER_BUSY -> if (statusCode != null) "${label.text} ($statusCode)" else label.text
+        }
+}
+
+data class AiAttemptLog(
+    val task: String,
+    val provider: String,
+    val model: String,
+    val status: String, // e.g. "200", "403", "503", "ERR", "SKIP"
+    val errorSnippet: String = "",
+    val timestampMs: Long = System.currentTimeMillis(),
+    val extraInfo: String = "" // e.g. "frames=6, tx=OK"
+) {
+    fun formatDebugLine(): String = buildString {
+        append(provider)
+        if (model.isNotBlank()) append(" / ").append(model)
+        append(" [").append(status).append("]")
+        if (extraInfo.isNotBlank()) append(" (").append(extraInfo).append(")")
+        if (errorSnippet.isNotBlank()) append(": ").append(errorSnippet.take(200))
+    }
 }
 
 /**
- * Tracks temporary 2-minute cooldowns when a provider returns HTTP 429 or 503
- * so the shared AI router skips busy providers immediately without wasting time.
+ * Tracks temporary 2-minute cooldowns when a provider returns HTTP 429 or 503 ONLY.
+ * Never cools down on 400, 401, 403, or 404.
  */
 class ProviderHealthTracker(
     private val clockMs: () -> Long = { System.currentTimeMillis() },
@@ -48,6 +81,7 @@ class ProviderHealthTracker(
     }
 
     fun recordHttpFailure(provider: AiProvider, statusCode: Int?) {
+        // Strictly cooldown ONLY on 429 or 503 — never on 400, 401, 403, or 404.
         if (statusCode == 429 || statusCode == 503) {
             val until = clockMs() + cooldownMs
             cooldownUntilByProvider[provider] = until
@@ -73,16 +107,50 @@ class ProviderHealthTracker(
     }
 }
 
+/**
+ * Keeps the last 20 AI attempts in memory so Settings -> "Last AI Attempts"
+ * and Debug Mode can inspect real provider/model/status details without ever logging API keys.
+ */
+class AiAttemptHistoryBuffer(private val maxEntries: Int = MAX_ATTEMPTS) {
+    private val entries = CopyOnWriteArrayList<AiAttemptLog>()
+
+    @Synchronized
+    fun add(entry: AiAttemptLog) {
+        entries.add(0, entry.copy(errorSnippet = entry.errorSnippet.take(200)))
+        while (entries.size > maxEntries) {
+            entries.removeAt(entries.lastIndex)
+        }
+    }
+
+    @Synchronized
+    fun replaceAll(list: List<AiAttemptLog>) {
+        entries.clear()
+        entries.addAll(list.take(maxEntries))
+    }
+
+    fun snapshot(): List<AiAttemptLog> = entries.toList()
+
+    @Synchronized
+    fun clear() {
+        entries.clear()
+    }
+
+    companion object {
+        const val MAX_ATTEMPTS = 20
+    }
+}
+
 fun classifyProviderTestError(error: AiResult.Error, hasKey: Boolean): ProviderTestLabel {
     if (!hasKey) return ProviderTestLabel.KEY_MISSING
     val code = error.statusCode
-    val lower = error.message.lowercase()
+    val lower = (error.message + " " + error.rawErrorBody).lowercase()
     return when {
         code == 401 || code == 403 -> ProviderTestLabel.KEY_WRONG
         code == 400 && (
             lower.contains("wrong") ||
                 lower.contains("invalid") ||
                 lower.contains("api key") ||
+                lower.contains("api_key_invalid") ||
                 lower.contains("account id")
             ) -> ProviderTestLabel.KEY_WRONG
         error.isKeyIssue && (code == null || code in 400..404) -> ProviderTestLabel.KEY_WRONG

@@ -43,7 +43,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import com.example.ai.AiAttemptLog
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -87,6 +94,10 @@ fun SettingsKeysScreen(
     geminiTestState: ConnectionTestState,
     cloudflareTestState: ConnectionTestState,
     groqTestState: ConnectionTestState = ConnectionTestState.Idle,
+    debugMode: Boolean = false,
+    attemptLogs: List<AiAttemptLog> = emptyList(),
+    onToggleDebugMode: (Boolean) -> Unit = {},
+    onClearAttemptLogs: () -> Unit = {},
     onBack: () -> Unit,
     onSaveGeminiKey: (String) -> Unit,
     onTestGemini: (String) -> Unit,
@@ -567,6 +578,127 @@ fun SettingsKeysScreen(
                 }
             }
 
+            // Debug Mode toggle (off by default)
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(StudioPanel)
+                        .border(1.dp, StudioBorder, RoundedCornerShape(18.dp))
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Debug Mode",
+                            fontFamily = SpaceGroteskFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp,
+                            color = StudioTextPrimary
+                        )
+                        Text(
+                            text = "When ON, show provider, model, HTTP status & error details below failures.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = StudioTextSecondary
+                        )
+                    }
+                    Switch(
+                        checked = debugMode,
+                        onCheckedChange = onToggleDebugMode,
+                        colors = SwitchDefaults.colors(checkedThumbColor = StudioNeon),
+                        modifier = Modifier.testTag("settings_debug_mode_switch")
+                    )
+                }
+            }
+
+            // Last AI Attempts (last 20)
+            item {
+                val timeFmt = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(StudioPanel)
+                        .border(1.dp, StudioBorder, RoundedCornerShape(18.dp))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Last AI Attempts (${attemptLogs.size})",
+                            fontFamily = SpaceGroteskFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp,
+                            color = StudioTextPrimary
+                        )
+                        if (attemptLogs.isNotEmpty()) {
+                            TextButton(onClick = onClearAttemptLogs) {
+                                Text("Clear", color = StudioNeon)
+                            }
+                        }
+                    }
+                    if (attemptLogs.isEmpty()) {
+                        Text(
+                            text = "No AI attempts logged yet.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = StudioTextMuted
+                        )
+                    } else {
+                        attemptLogs.take(20).forEach { entry ->
+                            val isOk = entry.status == "200" || entry.status == "201"
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(StudioSurface)
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "${entry.task} • ${entry.provider}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (isOk) StudioSuccess else StudioTextPrimary
+                                    )
+                                    Text(
+                                        text = "${entry.status} • ${timeFmt.format(Date(entry.timestampMs))}",
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontSize = 10.sp,
+                                        color = if (isOk) StudioSuccess else StudioError
+                                    )
+                                }
+                                Text(
+                                    text = buildString {
+                                        append(entry.model)
+                                        if (entry.extraInfo.isNotBlank()) append(" • ").append(entry.extraInfo)
+                                    },
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = 10.sp,
+                                    color = StudioTextMuted
+                                )
+                                if (entry.errorSnippet.isNotBlank() && debugMode) {
+                                    Text(
+                                        text = entry.errorSnippet.take(200),
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontSize = 10.sp,
+                                        color = StudioTextSecondary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             item { Spacer(modifier = Modifier.height(16.dp)) }
         }
     }
@@ -626,7 +758,7 @@ private fun ConnectionStatusBanner(state: ConnectionTestState) {
                 Text("Checking connection...", style = MaterialTheme.typography.bodySmall, color = StudioTextSecondary)
             }
         }
-        ConnectionTestState.Connected -> {
+        is ConnectionTestState.Connected -> {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -639,7 +771,7 @@ private fun ConnectionStatusBanner(state: ConnectionTestState) {
             ) {
                 Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = StudioSuccess, modifier = Modifier.size(18.dp))
                 Text(
-                    text = "Working",
+                    text = if (state.statusCode != null) "Working (${state.statusCode})" else "Working",
                     style = MaterialTheme.typography.labelLarge,
                     color = StudioSuccess
                 )

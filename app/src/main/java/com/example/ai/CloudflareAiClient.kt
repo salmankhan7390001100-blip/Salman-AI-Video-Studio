@@ -20,7 +20,7 @@ import kotlin.math.roundToInt
 /**
  * Cloudflare Workers AI specialized client for:
  * - FLUX.2 klein-4b / klein-9b multipart/form-data image generation & editing (with <=512px input resize)
- * - @cf/meta/llama-3.2-11b-vision-instruct vision Q&A
+ * - @cf/meta/llama-3.2-11b-vision-instruct vision Q&A (data URI in top-level "image" field + auto-agree 5016)
  * - @cf/openai/whisper-large-v3-turbo audio transcription
  *
  * API tokens are sent exclusively in the Authorization header and never logged.
@@ -32,9 +32,12 @@ object CloudflareAiClient {
 
     const val MODEL_FLUX_2_KLEIN_4B = "@cf/black-forest-labs/flux-2-klein-4b"
     const val MODEL_FLUX_2_KLEIN_9B = "@cf/black-forest-labs/flux-2-klein-9b"
+    const val MODEL_TEXT = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
     const val MODEL_VISION = "@cf/meta/llama-3.2-11b-vision-instruct"
     const val MODEL_WHISPER = "@cf/openai/whisper-large-v3-turbo"
     const val MAX_FLUX2_INPUT_SIDE = 512
+    const val MAX_VISION_INPUT_SIDE = 1024
+    const val VISION_JPEG_QUALITY = 80
 
     private const val CONNECT_TIMEOUT_MS = 15_000
     private const val READ_TIMEOUT_MS = 60_000
@@ -44,7 +47,42 @@ object CloudflareAiClient {
         return "Edit image 0: $clean. Keep the same person, same face, same pose and same composition. Change only what was asked."
     }
 
-    internal fun resizeImageToMaxSide(bytes: ByteArray, maxSide: Int = MAX_FLUX2_INPUT_SIDE): ByteArray {
+    internal fun isLicenseAgreementError(statusCode: Int, errorBody: String): Boolean {
+        if (statusCode != 403) return false
+        val lower = errorBody.lowercase()
+        return lower.contains("agreement") || lower.contains("5016")
+    }
+
+    internal fun buildVisionPayload(question: String, imageBase64: String, history: List<ChatTurn> = emptyList()): JSONObject {
+        val messages = JSONArray().apply {
+            history.takeLast(6).forEach { turn ->
+                if (turn.text.isNotBlank()) {
+                    put(
+                        JSONObject().apply {
+                            put("role", if (turn.role == "model" || turn.role == "assistant") "assistant" else "user")
+                            put("content", turn.text)
+                        }
+                    )
+                }
+            }
+            put(
+                JSONObject().apply {
+                    put("role", "user")
+                    put("content", question.trim().ifBlank { "Is tasveer mein kya hai? Detail se batao." })
+                }
+            )
+        }
+        return JSONObject().apply {
+            put("messages", messages)
+            put("image", "data:image/jpeg;base64,$imageBase64")
+        }
+    }
+
+    internal fun resizeImageToMaxSide(
+        bytes: ByteArray,
+        maxSide: Int = MAX_VISION_INPUT_SIDE,
+        quality: Int = VISION_JPEG_QUALITY
+    ): ByteArray {
         if (bytes.isEmpty()) return bytes
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
@@ -78,7 +116,7 @@ object CloudflareAiClient {
                 decoded
             }
             val out = ByteArrayOutputStream()
-            val ok = target.compress(Bitmap.CompressFormat.JPEG, 90, out)
+            val ok = target.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(40, 100), out)
             if (ok && out.size() > 0) out.toByteArray() else bytes
         } finally {
             if (scaled != null && scaled !== decoded) scaled?.recycle()
@@ -94,23 +132,25 @@ object CloudflareAiClient {
         prompt: String,
         width: Int,
         height: Int,
-        inputImageBytes: ByteArray? = null
+        inputImageBytes: ByteArray? = null,
+        taskLabel: String = "IMAGE",
+        onAttempt: ((AiAttemptLog) -> Unit)? = null
     ): AiResult<GeneratedImagePayload> = withContext(Dispatchers.IO) {
         val cleanId = accountId.trim()
         val cleanToken = apiToken.trim()
         if (cleanId.isEmpty() || cleanToken.isEmpty()) {
-            return@withContext AiResult.Error("Cloudflare keys missing.", isKeyIssue = true)
+            return@withContext AiResult.Error("Cloudflare keys missing.", isKeyIssue = true, providerName = "Cloudflare", modelName = model)
         }
         if (!PersonalAiClient.isValidCloudflareAccountId(cleanId)) {
-            return@withContext AiResult.Error("Wrong Cloudflare Account ID.", isKeyIssue = true, statusCode = 400)
+            return@withContext AiResult.Error("Wrong Cloudflare Account ID.", isKeyIssue = true, statusCode = 400, providerName = "Cloudflare", modelName = model)
         }
         if (!PersonalAiClient.hasInternetConnection(context)) {
-            return@withContext AiResult.Error("No internet connection.")
+            return@withContext AiResult.Error("No internet connection.", providerName = "Cloudflare", modelName = model)
         }
 
         val isEdit = inputImageBytes != null && inputImageBytes.isNotEmpty()
         val finalPrompt = if (isEdit) rewriteFluxEditPrompt(prompt) else prompt.trim()
-        val preparedImage = if (isEdit) resizeImageToMaxSide(inputImageBytes!!, MAX_FLUX2_INPUT_SIDE) else null
+        val preparedImage = if (isEdit) resizeImageToMaxSide(inputImageBytes!!, MAX_FLUX2_INPUT_SIDE, 90) else null
 
         val endpoint = "$CF_BASE/$cleanId/ai/run/$model"
         val boundary = "----SalmanAIFlux2${UUID.randomUUID().toString().replace("-", "")}"
@@ -157,8 +197,14 @@ object CloudflareAiClient {
             val contentType = conn.contentType.orEmpty().lowercase()
             if (code !in 200..299) {
                 val errBody = conn.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-                Log.e(TAG, "Cloudflare FLUX.2 ($model) HTTP $code: ${errBody.take(300)}")
-                return@withContext PersonalAiClient.mapHttpError("Cloudflare", code, errBody)
+                val snippet = errBody.take(200)
+                Log.e(TAG, "Cloudflare FLUX.2 ($model) HTTP $code: $snippet")
+                onAttempt?.invoke(AiAttemptLog(taskLabel, "Cloudflare", model, code.toString(), snippet))
+                return@withContext PersonalAiClient.mapHttpError("Cloudflare", code, errBody).copy(
+                    providerName = "Cloudflare",
+                    modelName = model,
+                    rawErrorBody = snippet
+                )
             }
 
             val rawBytes = if (contentType.startsWith("image/")) {
@@ -167,23 +213,32 @@ object CloudflareAiClient {
                 val body = conn.inputStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
                 val obj = JSONObject(body)
                 if (!obj.optBoolean("success", true)) {
-                    Log.e(TAG, "Cloudflare FLUX.2 ($model) returned success=false: ${body.take(300)}")
-                    return@withContext PersonalAiClient.mapHttpError("Cloudflare", code, body)
+                    val snippet = body.take(200)
+                    Log.e(TAG, "Cloudflare FLUX.2 ($model) returned success=false: $snippet")
+                    onAttempt?.invoke(AiAttemptLog(taskLabel, "Cloudflare", model, code.toString(), snippet))
+                    return@withContext PersonalAiClient.mapHttpError("Cloudflare", code, body).copy(
+                        providerName = "Cloudflare",
+                        modelName = model,
+                        rawErrorBody = snippet
+                    )
                 }
                 val base64Img = obj.optJSONObject("result")?.optString("image").orEmpty()
                     .ifBlank { obj.optString("image", "") }
                 if (base64Img.isBlank()) {
                     Log.e(TAG, "Cloudflare FLUX.2 ($model) missing result.image")
-                    return@withContext AiResult.Error("Cloudflare did not return image data.")
+                    onAttempt?.invoke(AiAttemptLog(taskLabel, "Cloudflare", model, "EMPTY", "Missing result.image"))
+                    return@withContext AiResult.Error("Cloudflare did not return image data.", providerName = "Cloudflare", modelName = model)
                 }
                 val cleanBase64 = base64Img.substringAfter("base64,", base64Img)
                 Base64.decode(cleanBase64, Base64.DEFAULT)
             }
 
             if (rawBytes.isEmpty()) {
-                return@withContext AiResult.Error("Cloudflare returned empty image bytes.")
+                onAttempt?.invoke(AiAttemptLog(taskLabel, "Cloudflare", model, "EMPTY", "Empty image bytes"))
+                return@withContext AiResult.Error("Cloudflare returned empty image bytes.", providerName = "Cloudflare", modelName = model)
             }
 
+            onAttempt?.invoke(AiAttemptLog(taskLabel, "Cloudflare", model, code.toString()))
             val isPng = contentType.contains("png") || isPngMagicBytes(rawBytes)
             AiResult.Success(
                 GeneratedImagePayload(
@@ -193,8 +248,14 @@ object CloudflareAiClient {
                 )
             )
         } catch (t: Throwable) {
-            Log.e(TAG, "Cloudflare FLUX.2 ($model) failed: ${t.message}", t)
-            PersonalAiClient.mapNetworkException("Cloudflare", t)
+            val snippet = (t.message ?: t::class.java.simpleName).take(200)
+            Log.e(TAG, "Cloudflare FLUX.2 ($model) failed: $snippet", t)
+            onAttempt?.invoke(AiAttemptLog(taskLabel, "Cloudflare", model, "NET_ERR", snippet))
+            PersonalAiClient.mapNetworkException("Cloudflare", t).copy(
+                providerName = "Cloudflare",
+                modelName = model,
+                rawErrorBody = snippet
+            )
         } finally {
             conn?.disconnect()
         }
@@ -206,69 +267,99 @@ object CloudflareAiClient {
         apiToken: String,
         history: List<ChatTurn>,
         question: String,
-        imageBytes: ByteArray
+        imageBytes: ByteArray,
+        taskLabel: String = "VISION",
+        extraInfo: String = "",
+        onAttempt: ((AiAttemptLog) -> Unit)? = null
     ): AiResult<String> = withContext(Dispatchers.IO) {
         val cleanId = accountId.trim()
         val cleanToken = apiToken.trim()
         if (cleanId.isEmpty() || cleanToken.isEmpty()) {
-            return@withContext AiResult.Error("Cloudflare keys missing.", isKeyIssue = true)
+            return@withContext AiResult.Error("Cloudflare keys missing.", isKeyIssue = true, providerName = "Cloudflare", modelName = MODEL_VISION)
         }
         if (!PersonalAiClient.isValidCloudflareAccountId(cleanId)) {
-            return@withContext AiResult.Error("Wrong Cloudflare Account ID.", isKeyIssue = true, statusCode = 400)
+            return@withContext AiResult.Error("Wrong Cloudflare Account ID.", isKeyIssue = true, statusCode = 400, providerName = "Cloudflare", modelName = MODEL_VISION)
         }
         if (imageBytes.isEmpty()) {
-            return@withContext AiResult.Error("Selected image could not be read.")
+            return@withContext AiResult.Error("Selected image could not be read.", providerName = "Cloudflare", modelName = MODEL_VISION)
         }
         if (!PersonalAiClient.hasInternetConnection(context)) {
-            return@withContext AiResult.Error("No internet connection.")
+            return@withContext AiResult.Error("No internet connection.", providerName = "Cloudflare", modelName = MODEL_VISION)
         }
 
-        val resized = resizeImageToMaxSide(imageBytes, MAX_FLUX2_INPUT_SIDE)
-        val byteArrayJson = JSONArray()
-        for (b in resized) {
-            byteArrayJson.put(b.toInt() and 0xFF)
-        }
-
-        val messages = JSONArray().apply {
-            put(
-                JSONObject().apply {
-                    put("role", "system")
-                    put("content", "You are a helpful AI assistant. Match the user's language (Urdu script, Roman Urdu, or English).")
-                }
-            )
-            history.takeLast(6).forEach { turn ->
-                if (turn.text.isNotBlank()) {
-                    put(
-                        JSONObject().apply {
-                            put("role", if (turn.role == "model" || turn.role == "assistant") "assistant" else "user")
-                            put("content", turn.text)
-                        }
-                    )
-                }
-            }
-            put(
-                JSONObject().apply {
-                    put("role", "user")
-                    put("content", question.trim().ifBlank { "Describe this image." })
-                }
-            )
-        }
-
-        val payload = JSONObject().apply {
-            put("messages", messages)
-            put("image", byteArrayJson)
-        }
-
+        val resized = resizeImageToMaxSide(imageBytes, MAX_VISION_INPUT_SIDE, VISION_JPEG_QUALITY)
+        val base64 = Base64.encodeToString(resized, Base64.NO_WRAP)
+        val payload = buildVisionPayload(question = question, imageBase64 = base64, history = history)
         val endpoint = "$CF_BASE/$cleanId/ai/run/$MODEL_VISION"
+
+        val firstAttempt = executeVisionPost(endpoint, cleanToken, payload, taskLabel, extraInfo, onAttempt)
+        if (firstAttempt is AiResult.Success) return@withContext firstAttempt
+
+        val err = firstAttempt as AiResult.Error
+        if (err.statusCode != null && isLicenseAgreementError(err.statusCode, err.rawErrorBody)) {
+            Log.i(TAG, "Cloudflare Vision license agreement required (5016); sending automatic agree request.")
+            val agreed = sendLicenseAgreeRequest(endpoint, cleanToken, taskLabel, onAttempt)
+            if (agreed) {
+                return@withContext executeVisionPost(endpoint, cleanToken, payload, taskLabel, "retry_after_agree", onAttempt)
+            }
+        }
+        firstAttempt
+    }
+
+    private fun sendLicenseAgreeRequest(
+        endpoint: String,
+        apiToken: String,
+        taskLabel: String,
+        onAttempt: ((AiAttemptLog) -> Unit)?
+    ): Boolean {
         var conn: HttpURLConnection? = null
-        try {
+        return try {
             conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 connectTimeout = CONNECT_TIMEOUT_MS
                 readTimeout = READ_TIMEOUT_MS
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                setRequestProperty("Authorization", "Bearer $cleanToken")
+                setRequestProperty("Authorization", "Bearer $apiToken")
+            }
+            val agreeBody = JSONObject().put("prompt", "agree").toString()
+            conn.outputStream.bufferedWriter(Charsets.UTF_8).use { it.write(agreeBody) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            Log.i(TAG, "Cloudflare Vision license agree HTTP $code")
+            onAttempt?.invoke(
+                AiAttemptLog(taskLabel, "Cloudflare", MODEL_VISION, code.toString(), if (code in 200..299) "" else body.take(200), extraInfo = "license_agree")
+            )
+            code in 200..299
+        } catch (t: Throwable) {
+            Log.w(TAG, "Cloudflare Vision license agree failed: ${t.message}")
+            onAttempt?.invoke(
+                AiAttemptLog(taskLabel, "Cloudflare", MODEL_VISION, "NET_ERR", (t.message ?: "").take(200), extraInfo = "license_agree")
+            )
+            false
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun executeVisionPost(
+        endpoint: String,
+        apiToken: String,
+        payload: JSONObject,
+        taskLabel: String,
+        extraInfo: String,
+        onAttempt: ((AiAttemptLog) -> Unit)?
+    ): AiResult<String> {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                setRequestProperty("Authorization", "Bearer $apiToken")
             }
             conn.outputStream.bufferedWriter(Charsets.UTF_8).use { it.write(payload.toString()) }
 
@@ -276,19 +367,93 @@ object CloudflareAiClient {
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
             if (code !in 200..299) {
-                Log.e(TAG, "Cloudflare Vision HTTP $code: ${body.take(300)}")
-                return@withContext PersonalAiClient.mapHttpError("Cloudflare", code, body)
+                val snippet = body.take(200)
+                Log.e(TAG, "Cloudflare Vision HTTP $code: $snippet")
+                onAttempt?.invoke(AiAttemptLog(taskLabel, "Cloudflare", MODEL_VISION, code.toString(), snippet, extraInfo = extraInfo))
+                return PersonalAiClient.mapHttpError("Cloudflare", code, body).copy(
+                    providerName = "Cloudflare",
+                    modelName = MODEL_VISION,
+                    rawErrorBody = snippet
+                )
             }
             val reply = PersonalAiClient.parseCloudflareChatReply(body)
             if (reply.isNullOrBlank()) {
                 Log.w(TAG, "Cloudflare Vision returned empty reply")
-                AiResult.Error("Cloudflare Vision returned empty reply.")
+                onAttempt?.invoke(AiAttemptLog(taskLabel, "Cloudflare", MODEL_VISION, "EMPTY", "Empty reply", extraInfo = extraInfo))
+                AiResult.Error("Cloudflare Vision returned empty reply.", statusCode = code, providerName = "Cloudflare", modelName = MODEL_VISION)
             } else {
+                onAttempt?.invoke(AiAttemptLog(taskLabel, "Cloudflare", MODEL_VISION, code.toString(), extraInfo = extraInfo))
                 AiResult.Success(reply)
             }
         } catch (t: Throwable) {
-            Log.e(TAG, "Cloudflare Vision failed: ${t.message}", t)
-            PersonalAiClient.mapNetworkException("Cloudflare", t)
+            val snippet = (t.message ?: t::class.java.simpleName).take(200)
+            Log.e(TAG, "Cloudflare Vision failed: $snippet", t)
+            onAttempt?.invoke(AiAttemptLog(taskLabel, "Cloudflare", MODEL_VISION, "NET_ERR", snippet, extraInfo = extraInfo))
+            PersonalAiClient.mapNetworkException("Cloudflare", t).copy(
+                providerName = "Cloudflare",
+                modelName = MODEL_VISION,
+                rawErrorBody = snippet
+            )
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    suspend fun testTextConnection(
+        context: Context,
+        accountId: String,
+        apiToken: String,
+        onAttempt: ((AiAttemptLog) -> Unit)? = null
+    ): AiResult<Int> = withContext(Dispatchers.IO) {
+        val cleanId = accountId.trim()
+        val cleanToken = apiToken.trim()
+        if (cleanId.isEmpty() || cleanToken.isEmpty()) {
+            return@withContext AiResult.Error("Cloudflare keys missing.", isKeyIssue = true, providerName = "Cloudflare", modelName = MODEL_TEXT)
+        }
+        if (!PersonalAiClient.isValidCloudflareAccountId(cleanId)) {
+            return@withContext AiResult.Error("Wrong Cloudflare Account ID.", isKeyIssue = true, statusCode = 400, providerName = "Cloudflare", modelName = MODEL_TEXT)
+        }
+        if (!PersonalAiClient.hasInternetConnection(context)) {
+            return@withContext AiResult.Error("No internet connection.", providerName = "Cloudflare", modelName = MODEL_TEXT)
+        }
+        val endpoint = "$CF_BASE/$cleanId/ai/run/$MODEL_TEXT"
+        val payload = JSONObject().apply {
+            put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", "Reply OK")))
+            put("max_tokens", 8)
+        }
+        var conn: HttpURLConnection? = null
+        try {
+            conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = 25_000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                setRequestProperty("Authorization", "Bearer $cleanToken")
+            }
+            conn.outputStream.bufferedWriter(Charsets.UTF_8).use { it.write(payload.toString()) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                val snippet = body.take(200)
+                onAttempt?.invoke(AiAttemptLog("TEST", "Cloudflare", MODEL_TEXT, code.toString(), snippet))
+                return@withContext PersonalAiClient.mapHttpError("Cloudflare", code, body).copy(
+                    providerName = "Cloudflare",
+                    modelName = MODEL_TEXT,
+                    rawErrorBody = snippet
+                )
+            }
+            onAttempt?.invoke(AiAttemptLog("TEST", "Cloudflare", MODEL_TEXT, code.toString()))
+            AiResult.Success(code)
+        } catch (t: Throwable) {
+            val snippet = (t.message ?: t::class.java.simpleName).take(200)
+            onAttempt?.invoke(AiAttemptLog("TEST", "Cloudflare", MODEL_TEXT, "NET_ERR", snippet))
+            PersonalAiClient.mapNetworkException("Cloudflare", t).copy(
+                providerName = "Cloudflare",
+                modelName = MODEL_TEXT,
+                rawErrorBody = snippet
+            )
         } finally {
             conn?.disconnect()
         }
@@ -298,21 +463,22 @@ object CloudflareAiClient {
         context: Context,
         accountId: String,
         apiToken: String,
-        audioBytes: ByteArray
+        audioBytes: ByteArray,
+        onAttempt: ((AiAttemptLog) -> Unit)? = null
     ): AiResult<String> = withContext(Dispatchers.IO) {
         val cleanId = accountId.trim()
         val cleanToken = apiToken.trim()
         if (cleanId.isEmpty() || cleanToken.isEmpty()) {
-            return@withContext AiResult.Error("Cloudflare keys missing.", isKeyIssue = true)
+            return@withContext AiResult.Error("Cloudflare keys missing.", isKeyIssue = true, providerName = "Cloudflare", modelName = MODEL_WHISPER)
         }
         if (!PersonalAiClient.isValidCloudflareAccountId(cleanId)) {
-            return@withContext AiResult.Error("Wrong Cloudflare Account ID.", isKeyIssue = true, statusCode = 400)
+            return@withContext AiResult.Error("Wrong Cloudflare Account ID.", isKeyIssue = true, statusCode = 400, providerName = "Cloudflare", modelName = MODEL_WHISPER)
         }
         if (audioBytes.isEmpty()) {
-            return@withContext AiResult.Error("No audio recorded.")
+            return@withContext AiResult.Error("No audio recorded.", providerName = "Cloudflare", modelName = MODEL_WHISPER)
         }
         if (!PersonalAiClient.hasInternetConnection(context)) {
-            return@withContext AiResult.Error("No internet connection.")
+            return@withContext AiResult.Error("No internet connection.", providerName = "Cloudflare", modelName = MODEL_WHISPER)
         }
 
         val audioArray = JSONArray()
@@ -337,8 +503,14 @@ object CloudflareAiClient {
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
             if (code !in 200..299) {
-                Log.e(TAG, "Cloudflare Whisper HTTP $code: ${body.take(300)}")
-                return@withContext PersonalAiClient.mapHttpError("Cloudflare", code, body)
+                val snippet = body.take(200)
+                Log.e(TAG, "Cloudflare Whisper HTTP $code: $snippet")
+                onAttempt?.invoke(AiAttemptLog("TRANSCRIBE", "Cloudflare", MODEL_WHISPER, code.toString(), snippet))
+                return@withContext PersonalAiClient.mapHttpError("Cloudflare", code, body).copy(
+                    providerName = "Cloudflare",
+                    modelName = MODEL_WHISPER,
+                    rawErrorBody = snippet
+                )
             }
             val text = runCatching {
                 val obj = JSONObject(body)
@@ -346,13 +518,21 @@ object CloudflareAiClient {
                 else obj.optJSONObject("result")?.optString("text", "")?.trim().orEmpty()
             }.getOrDefault("")
             if (text.isEmpty()) {
-                AiResult.Error("Cloudflare Whisper returned empty transcript.")
+                onAttempt?.invoke(AiAttemptLog("TRANSCRIBE", "Cloudflare", MODEL_WHISPER, "EMPTY", "Empty transcript"))
+                AiResult.Error("Cloudflare Whisper returned empty transcript.", statusCode = code, providerName = "Cloudflare", modelName = MODEL_WHISPER)
             } else {
+                onAttempt?.invoke(AiAttemptLog("TRANSCRIBE", "Cloudflare", MODEL_WHISPER, code.toString()))
                 AiResult.Success(text)
             }
         } catch (t: Throwable) {
-            Log.e(TAG, "Cloudflare Whisper failed: ${t.message}", t)
-            PersonalAiClient.mapNetworkException("Cloudflare", t)
+            val snippet = (t.message ?: t::class.java.simpleName).take(200)
+            Log.e(TAG, "Cloudflare Whisper failed: $snippet", t)
+            onAttempt?.invoke(AiAttemptLog("TRANSCRIBE", "Cloudflare", MODEL_WHISPER, "NET_ERR", snippet))
+            PersonalAiClient.mapNetworkException("Cloudflare", t).copy(
+                providerName = "Cloudflare",
+                modelName = MODEL_WHISPER,
+                rawErrorBody = snippet
+            )
         } finally {
             conn?.disconnect()
         }

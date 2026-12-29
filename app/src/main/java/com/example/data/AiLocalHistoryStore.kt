@@ -3,6 +3,7 @@ package com.example.data
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
+import com.example.ai.AiAttemptLog
 import java.io.File
 import java.util.UUID
 
@@ -12,7 +13,10 @@ data class AiChatMessage(
     val text: String,
     val timestamp: Long = System.currentTimeMillis(),
     val isRtl: Boolean = false,
-    val imagePath: String? = null
+    val imagePath: String? = null,
+    val videoPath: String? = null,
+    val videoDurationSec: Int = 0,
+    val mediaContext: String? = null // Saved image description / video summary + transcript for follow-up turns
 )
 
 data class AiChatSession(
@@ -56,6 +60,15 @@ object AiHistoryJsonCodec {
                             if (!m.imagePath.isNullOrBlank()) {
                                 put("imagePath", m.imagePath)
                             }
+                            if (!m.videoPath.isNullOrBlank()) {
+                                put("videoPath", m.videoPath)
+                            }
+                            if (m.videoDurationSec > 0) {
+                                put("videoDurationSec", m.videoDurationSec)
+                            }
+                            if (!m.mediaContext.isNullOrBlank()) {
+                                put("mediaContext", m.mediaContext)
+                            }
                         }
                     )
                 }
@@ -84,7 +97,10 @@ object AiHistoryJsonCodec {
                                     text = m.optString("text", ""),
                                     timestamp = m.optLong("timestamp", 0L),
                                     isRtl = m.optBoolean("isRtl", false),
-                                    imagePath = m.optString("imagePath", "").takeIf { it.isNotBlank() }
+                                    imagePath = m.optString("imagePath", "").takeIf { it.isNotBlank() },
+                                    videoPath = m.optString("videoPath", "").takeIf { it.isNotBlank() },
+                                    videoDurationSec = m.optInt("videoDurationSec", 0),
+                                    mediaContext = m.optString("mediaContext", "").takeIf { it.isNotBlank() }
                                 )
                             )
                         }
@@ -150,6 +166,46 @@ object AiHistoryJsonCodec {
             }
         }.getOrDefault(emptyList())
     }
+    fun encodeAttempts(logs: List<AiAttemptLog>): String {
+        val root = JSONArray()
+        logs.take(20).forEach { log ->
+            root.put(
+                JSONObject().apply {
+                    put("task", log.task)
+                    put("provider", log.provider)
+                    put("model", log.model)
+                    put("status", log.status)
+                    put("errorSnippet", log.errorSnippet.take(200))
+                    put("timestampMs", log.timestampMs)
+                    if (log.extraInfo.isNotBlank()) put("extraInfo", log.extraInfo)
+                }
+            )
+        }
+        return root.toString()
+    }
+
+    fun decodeAttempts(json: String): List<AiAttemptLog> {
+        if (json.isBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(json)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    add(
+                        AiAttemptLog(
+                            task = obj.optString("task", ""),
+                            provider = obj.optString("provider", ""),
+                            model = obj.optString("model", ""),
+                            status = obj.optString("status", ""),
+                            errorSnippet = obj.optString("errorSnippet", ""),
+                            timestampMs = obj.optLong("timestampMs", 0L),
+                            extraInfo = obj.optString("extraInfo", "")
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
 }
 
 class AiLocalHistoryStore(context: Context) {
@@ -159,6 +215,7 @@ class AiLocalHistoryStore(context: Context) {
     private val imagesDir = File(appContext.filesDir, "ai_images").apply { mkdirs() }
     private val chatsFile = File(dataDir, "chats.json")
     private val imagesMetaFile = File(dataDir, "images.json")
+    private val attemptsFile = File(dataDir, "attempts.json")
 
     fun loadChatSessions(): List<AiChatSession> {
         if (!chatsFile.exists()) return emptyList()
@@ -198,6 +255,18 @@ class AiLocalHistoryStore(context: Context) {
         runCatching {
             val f = File(record.filePath)
             if (f.exists()) f.delete()
+        }
+    }
+
+    fun loadAttemptLogs(): List<AiAttemptLog> {
+        if (!attemptsFile.exists()) return emptyList()
+        return runCatching { AiHistoryJsonCodec.decodeAttempts(attemptsFile.readText(Charsets.UTF_8)) }
+            .getOrDefault(emptyList())
+    }
+
+    fun saveAttemptLogs(logs: List<AiAttemptLog>) {
+        runCatching {
+            attemptsFile.writeText(AiHistoryJsonCodec.encodeAttempts(logs.take(20)), Charsets.UTF_8)
         }
     }
 }

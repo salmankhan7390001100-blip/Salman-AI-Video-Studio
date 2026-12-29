@@ -14,10 +14,15 @@ import com.example.ai.AudioRecorderHelper
 import com.example.ai.ChatTurn
 import com.example.ai.ImageLoadResult
 import com.example.ai.ImageUploadHelper
+import com.example.ai.AiAttemptLog
 import com.example.ai.PersonalAiClient
+import com.example.ai.PreparedVideoAttachment
 import com.example.ai.ProviderTestLabel
 import com.example.ai.SavedAiKeys
 import com.example.ai.SharedAiService
+import com.example.ai.TestConnectionResult
+import com.example.ai.VideoPrepareResult
+import com.example.ai.VideoUnderstandingHelper
 import com.example.data.AiChatMessage
 import com.example.data.AiChatSession
 import com.example.data.AiGeneratedImageRecord
@@ -36,14 +41,15 @@ import java.util.UUID
 sealed interface ConnectionTestState {
     data object Idle : ConnectionTestState
     data object Testing : ConnectionTestState
-    data object Connected : ConnectionTestState
+    data class Connected(val statusCode: Int? = 200) : ConnectionTestState
     data class Failed(val message: String) : ConnectionTestState
 }
 
 data class AiErrorBanner(
     val message: String,
     val isKeyIssue: Boolean = false,
-    val canRetry: Boolean = false
+    val canRetry: Boolean = false,
+    val debugDetails: String = ""
 )
 
 class PersonalAiViewModel(application: Application) : AndroidViewModel(application) {
@@ -67,6 +73,12 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
     private val _settingsNotice = MutableStateFlow<String?>(null)
     val settingsNotice: StateFlow<String?> = _settingsNotice.asStateFlow()
 
+    private val _debugMode = MutableStateFlow(false)
+    val debugMode: StateFlow<Boolean> = _debugMode.asStateFlow()
+
+    private val _attemptLogs = MutableStateFlow<List<AiAttemptLog>>(emptyList())
+    val attemptLogs: StateFlow<List<AiAttemptLog>> = _attemptLogs.asStateFlow()
+
     // AI Chat state
     private val _chatSessions = MutableStateFlow<List<AiChatSession>>(emptyList())
     val chatSessions: StateFlow<List<AiChatSession>> = _chatSessions.asStateFlow()
@@ -77,6 +89,9 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
     private val _isChatSending = MutableStateFlow(false)
     val isChatSending: StateFlow<Boolean> = _isChatSending.asStateFlow()
 
+    private val _chatProgressLabel = MutableStateFlow("Thinking...")
+    val chatProgressLabel: StateFlow<String> = _chatProgressLabel.asStateFlow()
+
     private val _chatError = MutableStateFlow<AiErrorBanner?>(null)
     val chatError: StateFlow<AiErrorBanner?> = _chatError.asStateFlow()
 
@@ -85,6 +100,12 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
 
     private val _isPreparingChatImage = MutableStateFlow(false)
     val isPreparingChatImage: StateFlow<Boolean> = _isPreparingChatImage.asStateFlow()
+
+    private val _pendingChatVideo = MutableStateFlow<PreparedVideoAttachment?>(null)
+    val pendingChatVideo: StateFlow<PreparedVideoAttachment?> = _pendingChatVideo.asStateFlow()
+
+    private val _isPreparingChatVideo = MutableStateFlow(false)
+    val isPreparingChatVideo: StateFlow<Boolean> = _isPreparingChatVideo.asStateFlow()
 
     private val _isRecordingVoice = MutableStateFlow(false)
     val isRecordingVoice: StateFlow<Boolean> = _isRecordingVoice.asStateFlow()
@@ -98,6 +119,7 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
     // Remember last failed chat payload for Retry button
     private var lastFailedChatPrompt: String? = null
     private var lastFailedChatImagePath: String? = null
+    private var lastFailedChatVideo: PreparedVideoAttachment? = null
     private var lastFailedChatSessionId: String? = null
 
     // AI Image state
@@ -141,6 +163,16 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
             val loadedKeys = keyStore.loadKeys()
             val loadedSessions = historyStore.loadChatSessions()
             val loadedImages = historyStore.loadImages()
+            val loadedAttempts = historyStore.loadAttemptLogs()
+            SharedAiService.attemptHistory.replaceAll(loadedAttempts)
+            SharedAiService.onAttemptRecorded = { updated ->
+                _attemptLogs.value = updated
+                viewModelScope.launch(Dispatchers.IO) {
+                    historyStore.saveAttemptLogs(updated)
+                }
+            }
+            _attemptLogs.value = loadedAttempts
+            _debugMode.value = keyStore.isDebugModeEnabled()
             _keys.value = loadedKeys
             if (loadedSessions.isEmpty()) {
                 val starter = AiChatSession(title = "New Chat")
@@ -154,6 +186,26 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
             _activeImage.value = loadedImages.firstOrNull()
         }
     }
+
+    fun setDebugMode(enabled: Boolean) {
+        _debugMode.value = enabled
+        keyStore.setDebugModeEnabled(enabled)
+    }
+
+    fun clearAttemptLogs() {
+        SharedAiService.attemptHistory.clear()
+        _attemptLogs.value = emptyList()
+        viewModelScope.launch(Dispatchers.IO) {
+            historyStore.saveAttemptLogs(emptyList())
+        }
+    }
+
+    private fun buildFriendlyError(rawDebug: String, canRetry: Boolean = true): AiErrorBanner =
+        AiErrorBanner(
+            message = SharedAiService.FRIENDLY_BUSY_MESSAGE,
+            canRetry = canRetry,
+            debugDetails = if (_debugMode.value) rawDebug.trim() else ""
+        )
 
     fun clearSettingsNotice() {
         _settingsNotice.value = null
@@ -171,11 +223,11 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
         _imageError.value = null
     }
 
-    private fun mapTestLabel(label: ProviderTestLabel): ConnectionTestState = when (label) {
-        ProviderTestLabel.WORKING -> ConnectionTestState.Connected
+    private fun mapTestResult(res: TestConnectionResult): ConnectionTestState = when (res.label) {
+        ProviderTestLabel.WORKING -> ConnectionTestState.Connected(res.statusCode)
         ProviderTestLabel.KEY_MISSING,
         ProviderTestLabel.KEY_WRONG,
-        ProviderTestLabel.SERVER_BUSY -> ConnectionTestState.Failed(label.text)
+        ProviderTestLabel.SERVER_BUSY -> ConnectionTestState.Failed(res.displayText)
     }
 
     // --- API Key Settings ---
@@ -199,8 +251,8 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
         }
         viewModelScope.launch {
             _geminiTestState.value = ConnectionTestState.Testing
-            val label = SharedAiService.testGemini(getApplication(), keyToUse)
-            _geminiTestState.value = mapTestLabel(label)
+            val res = SharedAiService.testGeminiDetailed(getApplication(), keyToUse)
+            _geminiTestState.value = mapTestResult(res)
         }
     }
 
@@ -235,8 +287,8 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
         }
         viewModelScope.launch {
             _cloudflareTestState.value = ConnectionTestState.Testing
-            val label = SharedAiService.testCloudflare(getApplication(), idToUse, tokenToUse)
-            _cloudflareTestState.value = mapTestLabel(label)
+            val res = SharedAiService.testCloudflareDetailed(getApplication(), idToUse, tokenToUse)
+            _cloudflareTestState.value = mapTestResult(res)
         }
     }
 
@@ -260,8 +312,8 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
         }
         viewModelScope.launch {
             _groqTestState.value = ConnectionTestState.Testing
-            val label = SharedAiService.testGroq(getApplication(), keyToUse)
-            _groqTestState.value = mapTestLabel(label)
+            val res = SharedAiService.testGroqDetailed(getApplication(), keyToUse)
+            _groqTestState.value = mapTestResult(res)
         }
     }
 
@@ -311,6 +363,7 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
                 )
             ) {
                 is ImageLoadResult.Success -> {
+                    _pendingChatVideo.value = null
                     _pendingChatImagePath.value = result.image.file.absolutePath
                 }
                 is ImageLoadResult.Error -> {
@@ -323,6 +376,28 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
 
     fun clearChatImage() {
         _pendingChatImagePath.value = null
+    }
+
+    fun attachChatVideo(uri: Uri) {
+        if (_isPreparingChatVideo.value) return
+        viewModelScope.launch {
+            _isPreparingChatVideo.value = true
+            _chatError.value = null
+            when (val res = VideoUnderstandingHelper.prepareVideoFromUri(getApplication(), uri)) {
+                is VideoPrepareResult.Success -> {
+                    _pendingChatImagePath.value = null
+                    _pendingChatVideo.value = res.video
+                }
+                is VideoPrepareResult.Error -> {
+                    _chatError.value = AiErrorBanner(res.message)
+                }
+            }
+            _isPreparingChatVideo.value = false
+        }
+    }
+
+    fun clearChatVideo() {
+        _pendingChatVideo.value = null
     }
 
     fun consumeTranscribedDraft() {
@@ -399,17 +474,29 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
     fun retryLastChatMessage() {
         val prompt = lastFailedChatPrompt ?: return
         val imagePath = lastFailedChatImagePath
+        val video = lastFailedChatVideo
         val sessionId = lastFailedChatSessionId ?: _activeSessionId.value ?: return
         if (_isChatSending.value) return
-        dispatchChatTask(prompt = prompt, attachedPath = imagePath, sessionId = sessionId, appendUserMessage = false)
+        dispatchChatTask(
+            prompt = prompt,
+            attachedPath = imagePath,
+            attachedVideo = video,
+            sessionId = sessionId,
+            appendUserMessage = false
+        )
     }
 
     fun sendChatMessage(rawText: String) {
         val attachedPath = _pendingChatImagePath.value
+        val attachedVideo = _pendingChatVideo.value
         val text = rawText.trim()
-        if ((text.isEmpty() && attachedPath.isNullOrBlank()) || _isChatSending.value) return
+        if ((text.isEmpty() && attachedPath.isNullOrBlank() && attachedVideo == null) || _isChatSending.value) return
 
-        val displayText = text.ifEmpty { "Describe this image." }
+        val displayText = when {
+            text.isNotEmpty() -> text
+            attachedVideo != null -> "Is video mein kya ho raha hai? Detail se batao."
+            else -> SharedAiService.DEFAULT_IMAGE_QUESTION
+        }
         val sessionId = _activeSessionId.value ?: run {
             val fresh = AiChatSession(title = "New Chat")
             _chatSessions.value = listOf(fresh) + _chatSessions.value
@@ -417,30 +504,41 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
             fresh.id
         }
 
-        if (attachedPath != null) {
-            _pendingChatImagePath.value = null
-        }
+        if (attachedPath != null) _pendingChatImagePath.value = null
+        if (attachedVideo != null) _pendingChatVideo.value = null
 
         dispatchChatTask(
             prompt = displayText,
             attachedPath = attachedPath,
+            attachedVideo = attachedVideo,
             sessionId = sessionId,
             appendUserMessage = true
         )
     }
 
+    private fun buildHistoryTurns(messages: List<AiChatMessage>): List<ChatTurn> =
+        messages.map { msg ->
+            val textWithContext = if (!msg.mediaContext.isNullOrBlank()) {
+                "${msg.text}\n[Context: ${msg.mediaContext.take(600)}]"
+            } else {
+                msg.text
+            }
+            ChatTurn(msg.role, textWithContext)
+        }
+
     private fun dispatchChatTask(
         prompt: String,
         attachedPath: String?,
+        attachedVideo: PreparedVideoAttachment?,
         sessionId: String,
         appendUserMessage: Boolean
     ) {
         val savedKeys = _keys.value
         val currentSession = _chatSessions.value.firstOrNull { it.id == sessionId } ?: return
         val historyTurns = if (appendUserMessage) {
-            currentSession.messages.map { ChatTurn(it.role, it.text) }
+            buildHistoryTurns(currentSession.messages)
         } else {
-            currentSession.messages.dropLast(1).map { ChatTurn(it.role, it.text) }
+            buildHistoryTurns(currentSession.messages.dropLast(1))
         }
 
         _chatError.value = null
@@ -449,7 +547,9 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
                 role = "user",
                 text = prompt,
                 isRtl = containsUrduOrArabic(prompt),
-                imagePath = attachedPath
+                imagePath = attachedVideo?.thumbnailFile?.absolutePath?.takeIf { File(it).exists() } ?: attachedPath,
+                videoPath = attachedVideo?.videoFile?.absolutePath,
+                videoDurationSec = attachedVideo?.durationSec ?: 0
             )
             val newTitle = if (currentSession.messages.isEmpty()) {
                 prompt.replace('\n', ' ').take(32).ifBlank { "New Chat" }
@@ -464,10 +564,67 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
             }
         }
 
+        // Video attachment path (Part C)
+        if (attachedVideo != null) {
+            viewModelScope.launch {
+                _isChatSending.value = true
+                _chatProgressLabel.value = "Video parh raha hoon..."
+                val extracted = VideoUnderstandingHelper.extractFramesAndTranscript(
+                    context = getApplication(),
+                    videoFile = attachedVideo.videoFile,
+                    keys = savedKeys
+                )
+                _chatProgressLabel.value = "Samajh raha hoon..."
+                val res = SharedAiService.runVideoUnderstanding(
+                    context = getApplication(),
+                    keys = savedKeys,
+                    history = historyTurns,
+                    payload = extracted,
+                    userQuestion = prompt
+                )
+                _isChatSending.value = false
+                _chatProgressLabel.value = "Thinking..."
+                when (res) {
+                    is AiResult.Success -> {
+                        lastFailedChatPrompt = null
+                        lastFailedChatVideo = null
+                        val contextMemo = buildString {
+                            append("Video (${extracted.durationSec}s)")
+                            if (extracted.transcript.isNotBlank()) {
+                                append(" transcript: ").append(extracted.transcript.take(300))
+                            }
+                            append(" | Summary: ").append(res.data.take(300))
+                        }
+                        val reply = AiChatMessage(
+                            role = "model",
+                            text = res.data,
+                            isRtl = containsUrduOrArabic(res.data),
+                            mediaContext = contextMemo
+                        )
+                        updateSession(sessionId) { s ->
+                            s.copy(
+                                messages = s.messages + reply,
+                                updatedAt = System.currentTimeMillis()
+                            )
+                        }
+                    }
+                    is AiResult.Error -> {
+                        lastFailedChatPrompt = prompt
+                        lastFailedChatImagePath = null
+                        lastFailedChatVideo = attachedVideo
+                        lastFailedChatSessionId = sessionId
+                        _chatError.value = buildFriendlyError(res.rawErrorBody, canRetry = true)
+                    }
+                }
+            }
+            return
+        }
+
         val intent = PersonalAiClient.classifyChatIntent(prompt, hasImage = !attachedPath.isNullOrBlank())
 
         viewModelScope.launch {
             _isChatSending.value = true
+            _chatProgressLabel.value = if (!attachedPath.isNullOrBlank()) "Samajh raha hoon..." else "Thinking..."
             when (intent) {
                 PersonalAiClient.ChatIntent.IMAGE_EDIT -> {
                     val imageBytes = if (!attachedPath.isNullOrBlank()) {
@@ -486,6 +643,7 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
                         inChat = true
                     )
                     _isChatSending.value = false
+                    _chatProgressLabel.value = "Thinking..."
                     when (imgResult) {
                         is AiResult.Success -> {
                             lastFailedChatPrompt = null
@@ -510,8 +668,9 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
                         is AiResult.Error -> {
                             lastFailedChatPrompt = prompt
                             lastFailedChatImagePath = attachedPath
+                            lastFailedChatVideo = null
                             lastFailedChatSessionId = sessionId
-                            _chatError.value = AiErrorBanner(SharedAiService.FRIENDLY_BUSY_MESSAGE, canRetry = true)
+                            _chatError.value = buildFriendlyError(imgResult.rawErrorBody, canRetry = true)
                         }
                     }
                 }
@@ -524,6 +683,7 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
                         size = AiImageSize.SQUARE_1_1
                     )
                     _isChatSending.value = false
+                    _chatProgressLabel.value = "Thinking..."
                     when (imgResult) {
                         is AiResult.Success -> {
                             lastFailedChatPrompt = null
@@ -548,8 +708,9 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
                         is AiResult.Error -> {
                             lastFailedChatPrompt = prompt
                             lastFailedChatImagePath = attachedPath
+                            lastFailedChatVideo = null
                             lastFailedChatSessionId = sessionId
-                            _chatError.value = AiErrorBanner(SharedAiService.FRIENDLY_BUSY_MESSAGE, canRetry = true)
+                            _chatError.value = buildFriendlyError(imgResult.rawErrorBody, canRetry = true)
                         }
                     }
                 }
@@ -576,13 +737,15 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
                         )
                     }
                     _isChatSending.value = false
+                    _chatProgressLabel.value = "Thinking..."
                     when (result) {
                         is AiResult.Success -> {
                             lastFailedChatPrompt = null
                             val reply = AiChatMessage(
                                 role = "model",
                                 text = result.data,
-                                isRtl = containsUrduOrArabic(result.data)
+                                isRtl = containsUrduOrArabic(result.data),
+                                mediaContext = if (!attachedPath.isNullOrBlank()) "Image description: ${result.data.take(400)}" else null
                             )
                             updateSession(sessionId) { s ->
                                 s.copy(
@@ -594,8 +757,9 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
                         is AiResult.Error -> {
                             lastFailedChatPrompt = prompt
                             lastFailedChatImagePath = attachedPath
+                            lastFailedChatVideo = null
                             lastFailedChatSessionId = sessionId
-                            _chatError.value = AiErrorBanner(SharedAiService.FRIENDLY_BUSY_MESSAGE, canRetry = true)
+                            _chatError.value = buildFriendlyError(result.rawErrorBody, canRetry = true)
                         }
                     }
                 }
@@ -754,7 +918,7 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
                         _actionMessage.value = "Image edited successfully"
                     }
                     is AiResult.Error -> {
-                        _imageError.value = AiErrorBanner(SharedAiService.FRIENDLY_BUSY_MESSAGE, canRetry = true)
+                        _imageError.value = buildFriendlyError(editResult.rawErrorBody, canRetry = true)
                     }
                 }
                 _isGeneratingImage.value = false
@@ -802,7 +966,7 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
                     _actionMessage.value = "Image created successfully"
                 }
                 is AiResult.Error -> {
-                    _imageError.value = AiErrorBanner(SharedAiService.FRIENDLY_BUSY_MESSAGE, canRetry = true)
+                    _imageError.value = buildFriendlyError(imageResult.rawErrorBody, canRetry = true)
                 }
             }
 

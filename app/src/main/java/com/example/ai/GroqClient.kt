@@ -15,8 +15,9 @@ import java.util.UUID
 
 /**
  * Groq OpenAI-compatible client for:
- * - Chat completions (openai/gpt-oss-120b -> llama-3.3-70b-versatile -> llama-3.1-8b-instant)
- * - Vision Q&A (qwen/qwen3.6-27b -> llama-4-scout-17b-16e-instruct -> llama-4-maverick-17b-128e-instruct)
+ * - Chat completions (openai/gpt-oss-120b -> openai/gpt-oss-20b -> qwen/qwen3.8-27b)
+ * - Vision Q&A (qwen/qwen3.8-27b -> meta-models/muse-spark-open)
+ * - Multi-frame video understanding (all frames sent in one vision request)
  * - Voice transcription (whisper-large-v3-turbo via multipart form-data)
  *
  * Groq does NOT support image editing; never route image edit requests here.
@@ -30,14 +31,13 @@ object GroqClient {
 
     val GROQ_CHAT_MODELS = listOf(
         "openai/gpt-oss-120b",
-        "llama-3.3-70b-versatile",
-        "llama-3.1-8b-instant"
+        "openai/gpt-oss-20b",
+        "qwen/qwen3.8-27b"
     )
 
     val GROQ_VISION_MODELS = listOf(
-        "qwen/qwen3.6-27b",
-        "meta-llama/llama-4-scout-17b-16e-instruct",
-        "meta-llama/llama-4-maverick-17b-128e-instruct"
+        "qwen/qwen3.8-27b",
+        "meta-models/muse-spark-open"
     )
 
     const val GROQ_WHISPER_MODEL = "whisper-large-v3-turbo"
@@ -56,7 +56,8 @@ object GroqClient {
     internal fun buildChatPayload(
         model: String,
         history: List<ChatTurn>,
-        userMessage: String
+        userMessage: String,
+        maxTokens: Int? = null
     ): JSONObject {
         val messages = JSONArray().apply {
             put(
@@ -85,6 +86,7 @@ object GroqClient {
         return JSONObject().apply {
             put("model", model)
             put("messages", messages)
+            if (maxTokens != null) put("max_tokens", maxTokens)
         }
     }
 
@@ -93,6 +95,20 @@ object GroqClient {
         history: List<ChatTurn>,
         question: String,
         imageBase64: String,
+        imageMimeType: String = "image/jpeg"
+    ): JSONObject = buildMultiImageVisionPayload(
+        model = model,
+        history = history,
+        question = question,
+        imagesBase64 = listOf(imageBase64),
+        imageMimeType = imageMimeType
+    )
+
+    internal fun buildMultiImageVisionPayload(
+        model: String,
+        history: List<ChatTurn>,
+        question: String,
+        imagesBase64: List<String>,
         imageMimeType: String = "image/jpeg"
     ): JSONObject {
         val messages = JSONArray().apply {
@@ -119,15 +135,17 @@ object GroqClient {
                         put("text", question)
                     }
                 )
-                put(
-                    JSONObject().apply {
-                        put("type", "image_url")
-                        put(
-                            "image_url",
-                            JSONObject().put("url", "data:$imageMimeType;base64,$imageBase64")
-                        )
-                    }
-                )
+                imagesBase64.forEach { b64 ->
+                    put(
+                        JSONObject().apply {
+                            put("type", "image_url")
+                            put(
+                                "image_url",
+                                JSONObject().put("url", "data:$imageMimeType;base64,$b64")
+                            )
+                        }
+                    )
+                }
             }
             put(
                 JSONObject().apply {
@@ -161,58 +179,75 @@ object GroqClient {
         }
     }.getOrNull()
 
-    suspend fun testConnection(context: Context, apiKey: String): AiResult<String> =
-        withContext(Dispatchers.IO) {
-            val trimmed = apiKey.trim()
-            if (trimmed.isEmpty()) {
-                return@withContext AiResult.Error("Groq API key missing. Add it first.", isKeyIssue = true)
-            }
-            if (!PersonalAiClient.hasInternetConnection(context)) {
-                return@withContext AiResult.Error("No internet connection. Check Wi-Fi or mobile data.")
-            }
-            val result = sendChat(
-                context = context,
+    suspend fun testConnection(
+        context: Context,
+        apiKey: String,
+        onAttempt: ((AiAttemptLog) -> Unit)? = null
+    ): AiResult<Int> = withContext(Dispatchers.IO) {
+        val trimmed = apiKey.trim()
+        if (trimmed.isEmpty()) {
+            return@withContext AiResult.Error("Groq API key missing. Add it first.", isKeyIssue = true)
+        }
+        if (!PersonalAiClient.hasInternetConnection(context)) {
+            return@withContext AiResult.Error("No internet connection. Check Wi-Fi or mobile data.")
+        }
+        var lastError: AiResult.Error? = null
+        for (model in GROQ_CHAT_MODELS) {
+            val payload = buildChatPayload(model, emptyList(), "Reply OK", maxTokens = 8)
+            val attempt = executeChatRequest(
                 apiKey = trimmed,
-                history = emptyList(),
-                userMessage = "Reply with just: OK"
+                model = model,
+                payload = payload,
+                taskLabel = "TEST",
+                onAttempt = onAttempt
             )
-            when (result) {
-                is AiResult.Success -> AiResult.Success("Connected")
-                is AiResult.Error -> result
+            when (attempt) {
+                is AiResult.Success -> return@withContext AiResult.Success(attempt.data.second)
+                is AiResult.Error -> {
+                    lastError = attempt
+                    // Stop retrying models on auth errors
+                    if (attempt.statusCode == 401 || attempt.statusCode == 403) {
+                        return@withContext attempt
+                    }
+                }
             }
         }
+        lastError ?: AiResult.Error("Groq test failed on all models.", providerName = "Groq")
+    }
 
     suspend fun sendChat(
         context: Context,
         apiKey: String,
         history: List<ChatTurn>,
-        userMessage: String
+        userMessage: String,
+        taskLabel: String = "CHAT",
+        onAttempt: ((AiAttemptLog) -> Unit)? = null
     ): AiResult<String> = withContext(Dispatchers.IO) {
         val trimmedKey = apiKey.trim()
         if (trimmedKey.isEmpty()) {
             Log.w(TAG, "Skipping Groq chat: missing API key")
-            return@withContext AiResult.Error("Groq API key missing.", isKeyIssue = true)
+            return@withContext AiResult.Error("Groq API key missing.", isKeyIssue = true, providerName = "Groq")
         }
         val cleanPrompt = userMessage.trim()
         if (cleanPrompt.isEmpty()) {
-            return@withContext AiResult.Error("Please write a message first.")
+            return@withContext AiResult.Error("Please write a message first.", providerName = "Groq")
         }
         if (!PersonalAiClient.hasInternetConnection(context)) {
             Log.w(TAG, "Groq chat skipped: no internet connection")
-            return@withContext AiResult.Error("No internet connection. Check Wi-Fi or mobile data.")
+            return@withContext AiResult.Error("No internet connection. Check Wi-Fi or mobile data.", providerName = "Groq")
         }
 
         var lastError: AiResult.Error? = null
         for (model in GROQ_CHAT_MODELS) {
             val payload = buildChatPayload(model, history, cleanPrompt)
-            val attempt = executeChatRequest(trimmedKey, model, payload)
+            val attempt = executeChatRequest(trimmedKey, model, payload, taskLabel, onAttempt)
             if (attempt is AiResult.Success) {
-                return@withContext attempt
+                return@withContext AiResult.Success(attempt.data.first)
             }
             lastError = attempt as AiResult.Error
-            Log.w(TAG, "Groq chat model $model failed: ${lastError.message}")
+            Log.w(TAG, "Groq chat model $model failed (code=${lastError.statusCode}): ${lastError.rawErrorBody.take(200)}")
         }
-        lastError ?: AiResult.Error("Groq chat failed on all models.")
+        lastError ?: AiResult.Error("Groq chat failed on all models.", providerName = "Groq")
     }
 
     suspend fun sendVisionChat(
@@ -221,41 +256,69 @@ object GroqClient {
         history: List<ChatTurn>,
         userMessage: String,
         imageBytes: ByteArray,
-        imageMimeType: String = "image/jpeg"
+        imageMimeType: String = "image/jpeg",
+        taskLabel: String = "VISION",
+        onAttempt: ((AiAttemptLog) -> Unit)? = null
+    ): AiResult<String> = sendMultiImageVisionChat(
+        context = context,
+        apiKey = apiKey,
+        history = history,
+        userMessage = userMessage,
+        imagesBytes = listOf(imageBytes),
+        imageMimeType = imageMimeType,
+        taskLabel = taskLabel,
+        extraInfo = "",
+        onAttempt = onAttempt
+    )
+
+    suspend fun sendMultiImageVisionChat(
+        context: Context,
+        apiKey: String,
+        history: List<ChatTurn>,
+        userMessage: String,
+        imagesBytes: List<ByteArray>,
+        imageMimeType: String = "image/jpeg",
+        taskLabel: String = "VISION",
+        extraInfo: String = "",
+        onAttempt: ((AiAttemptLog) -> Unit)? = null
     ): AiResult<String> = withContext(Dispatchers.IO) {
         val trimmedKey = apiKey.trim()
         if (trimmedKey.isEmpty()) {
             Log.w(TAG, "Skipping Groq vision: missing API key")
-            return@withContext AiResult.Error("Groq API key missing.", isKeyIssue = true)
+            return@withContext AiResult.Error("Groq API key missing.", isKeyIssue = true, providerName = "Groq")
         }
-        if (imageBytes.isEmpty()) {
-            return@withContext AiResult.Error("Selected image could not be read.")
+        val validImages = imagesBytes.filter { it.isNotEmpty() }
+        if (validImages.isEmpty()) {
+            return@withContext AiResult.Error("Selected image could not be read.", providerName = "Groq")
         }
         if (!PersonalAiClient.hasInternetConnection(context)) {
             Log.w(TAG, "Groq vision skipped: no internet connection")
-            return@withContext AiResult.Error("No internet connection. Check Wi-Fi or mobile data.")
+            return@withContext AiResult.Error("No internet connection. Check Wi-Fi or mobile data.", providerName = "Groq")
         }
 
-        val prompt = userMessage.trim().ifBlank { "Describe this image in detail." }
-        val base64 = Base64.encodeToString(imageBytes, Base64.NO_WRAP)
+        val prompt = userMessage.trim().ifBlank { "Is tasveer mein kya hai? Detail se batao." }
+        val encodedList = validImages.map { Base64.encodeToString(it, Base64.NO_WRAP) }
         var lastError: AiResult.Error? = null
         for (model in GROQ_VISION_MODELS) {
-            val payload = buildVisionPayload(model, history, prompt, base64, imageMimeType)
-            val attempt = executeChatRequest(trimmedKey, model, payload)
+            val payload = buildMultiImageVisionPayload(model, history, prompt, encodedList, imageMimeType)
+            val attempt = executeChatRequest(trimmedKey, model, payload, taskLabel, onAttempt, extraInfo)
             if (attempt is AiResult.Success) {
-                return@withContext attempt
+                return@withContext AiResult.Success(attempt.data.first)
             }
             lastError = attempt as AiResult.Error
-            Log.w(TAG, "Groq vision model $model failed: ${lastError.message}")
+            Log.w(TAG, "Groq vision model $model failed (code=${lastError.statusCode}): ${lastError.rawErrorBody.take(200)}")
         }
-        lastError ?: AiResult.Error("Groq vision failed on all models.")
+        lastError ?: AiResult.Error("Groq vision failed on all models.", providerName = "Groq")
     }
 
     private fun executeChatRequest(
         apiKey: String,
         model: String,
-        payload: JSONObject
-    ): AiResult<String> {
+        payload: JSONObject,
+        taskLabel: String,
+        onAttempt: ((AiAttemptLog) -> Unit)?,
+        extraInfo: String = ""
+    ): AiResult<Pair<String, Int>> {
         var conn: HttpURLConnection? = null
         return try {
             conn = (URL(CHAT_ENDPOINT).openConnection() as HttpURLConnection).apply {
@@ -273,19 +336,69 @@ object GroqClient {
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
             if (code !in 200..299) {
-                Log.e(TAG, "Groq HTTP $code on $model: ${body.take(300)}")
-                return PersonalAiClient.mapHttpError("Groq", code, body)
+                val snippet = body.take(200)
+                Log.e(TAG, "Groq HTTP $code on $model: $snippet")
+                onAttempt?.invoke(
+                    AiAttemptLog(
+                        task = taskLabel,
+                        provider = "Groq",
+                        model = model,
+                        status = code.toString(),
+                        errorSnippet = snippet,
+                        extraInfo = extraInfo
+                    )
+                )
+                return PersonalAiClient.mapHttpError("Groq", code, body).copy(
+                    providerName = "Groq",
+                    modelName = model,
+                    rawErrorBody = snippet
+                )
             }
             val reply = parseChatReply(body)
             if (reply.isNullOrBlank()) {
                 Log.w(TAG, "Groq returned empty reply on $model")
-                AiResult.Error("Groq ($model) returned an empty reply.")
+                val err = "Groq ($model) returned an empty reply."
+                onAttempt?.invoke(
+                    AiAttemptLog(
+                        task = taskLabel,
+                        provider = "Groq",
+                        model = model,
+                        status = "EMPTY",
+                        errorSnippet = err,
+                        extraInfo = extraInfo
+                    )
+                )
+                AiResult.Error(err, statusCode = code, providerName = "Groq", modelName = model, rawErrorBody = err)
             } else {
-                AiResult.Success(reply)
+                onAttempt?.invoke(
+                    AiAttemptLog(
+                        task = taskLabel,
+                        provider = "Groq",
+                        model = model,
+                        status = code.toString(),
+                        extraInfo = extraInfo
+                    )
+                )
+                AiResult.Success(reply to code)
             }
         } catch (t: Throwable) {
-            Log.e(TAG, "Groq network error on $model: ${t.message}", t)
-            PersonalAiClient.mapNetworkException("Groq", t)
+            val snippet = (t.message ?: t::class.java.simpleName).take(200)
+            Log.e(TAG, "Groq network error on $model: $snippet", t)
+            onAttempt?.invoke(
+                AiAttemptLog(
+                    task = taskLabel,
+                    provider = "Groq",
+                    model = model,
+                    status = "NET_ERR",
+                    errorSnippet = snippet,
+                    extraInfo = extraInfo
+                )
+            )
+            PersonalAiClient.mapNetworkException("Groq", t).copy(
+                providerName = "Groq",
+                modelName = model,
+                rawErrorBody = snippet
+            )
         } finally {
             conn?.disconnect()
         }
@@ -294,18 +407,19 @@ object GroqClient {
     suspend fun transcribeAudio(
         context: Context,
         apiKey: String,
-        audioFile: File
+        audioFile: File,
+        onAttempt: ((AiAttemptLog) -> Unit)? = null
     ): AiResult<String> = withContext(Dispatchers.IO) {
         val trimmedKey = apiKey.trim()
         if (trimmedKey.isEmpty()) {
             Log.w(TAG, "Groq voice transcription skipped: missing API key")
-            return@withContext AiResult.Error("Groq API Key missing. Add it in AI Settings to use voice input.", isKeyIssue = true)
+            return@withContext AiResult.Error("Groq API Key missing.", isKeyIssue = true, providerName = "Groq", modelName = GROQ_WHISPER_MODEL)
         }
         if (!audioFile.exists() || audioFile.length() == 0L) {
-            return@withContext AiResult.Error("No audio recorded. Tap mic, speak, then tap again.")
+            return@withContext AiResult.Error("No audio recorded.", providerName = "Groq", modelName = GROQ_WHISPER_MODEL)
         }
         if (!PersonalAiClient.hasInternetConnection(context)) {
-            return@withContext AiResult.Error("No internet connection. Check Wi-Fi or mobile data.")
+            return@withContext AiResult.Error("No internet connection.", providerName = "Groq", modelName = GROQ_WHISPER_MODEL)
         }
 
         val boundary = "----SalmanAIGroq${UUID.randomUUID().toString().replace("-", "")}"
@@ -331,12 +445,10 @@ object GroqClient {
             }
 
             DataOutputStream(conn.outputStream).use { out ->
-                // Field: model
                 out.writeBytes("--$boundary$crlf")
                 out.writeBytes("Content-Disposition: form-data; name=\"model\"$crlf$crlf")
                 out.writeBytes("$GROQ_WHISPER_MODEL$crlf")
 
-                // Field: file
                 out.writeBytes("--$boundary$crlf")
                 out.writeBytes(
                     "Content-Disposition: form-data; name=\"file\"; filename=\"${audioFile.name}\"$crlf"
@@ -359,18 +471,40 @@ object GroqClient {
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
             if (code !in 200..299) {
-                Log.e(TAG, "Groq transcription HTTP $code: ${body.take(300)}")
-                return@withContext PersonalAiClient.mapHttpError("Groq", code, body)
+                val snippet = body.take(200)
+                Log.e(TAG, "Groq transcription HTTP $code: $snippet")
+                onAttempt?.invoke(
+                    AiAttemptLog("TRANSCRIBE", "Groq", GROQ_WHISPER_MODEL, code.toString(), snippet)
+                )
+                return@withContext PersonalAiClient.mapHttpError("Groq", code, body).copy(
+                    providerName = "Groq",
+                    modelName = GROQ_WHISPER_MODEL,
+                    rawErrorBody = snippet
+                )
             }
             val text = runCatching { JSONObject(body).optString("text", "").trim() }.getOrDefault("")
             if (text.isEmpty()) {
-                AiResult.Error("Could not hear any speech. Please try again.")
+                onAttempt?.invoke(
+                    AiAttemptLog("TRANSCRIBE", "Groq", GROQ_WHISPER_MODEL, "EMPTY", "Empty transcript")
+                )
+                AiResult.Error("Could not hear any speech. Please try again.", statusCode = code, providerName = "Groq", modelName = GROQ_WHISPER_MODEL)
             } else {
+                onAttempt?.invoke(
+                    AiAttemptLog("TRANSCRIBE", "Groq", GROQ_WHISPER_MODEL, code.toString())
+                )
                 AiResult.Success(text)
             }
         } catch (t: Throwable) {
-            Log.e(TAG, "Groq transcription failed: ${t.message}", t)
-            PersonalAiClient.mapNetworkException("Groq", t)
+            val snippet = (t.message ?: t::class.java.simpleName).take(200)
+            Log.e(TAG, "Groq transcription failed: $snippet", t)
+            onAttempt?.invoke(
+                AiAttemptLog("TRANSCRIBE", "Groq", GROQ_WHISPER_MODEL, "NET_ERR", snippet)
+            )
+            PersonalAiClient.mapNetworkException("Groq", t).copy(
+                providerName = "Groq",
+                modelName = GROQ_WHISPER_MODEL,
+                rawErrorBody = snippet
+            )
         } finally {
             conn?.disconnect()
         }

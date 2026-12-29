@@ -61,6 +61,12 @@ class AiKeyStore(context: Context) {
         prefs.edit().remove(KEY_GROQ).apply()
     }
 
+    fun isDebugModeEnabled(): Boolean = prefs.getBoolean(KEY_DEBUG_MODE, false)
+
+    fun setDebugModeEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_DEBUG_MODE, enabled).apply()
+    }
+
     private fun writeSecret(prefKey: String, value: String): Boolean {
         if (value.isEmpty()) {
             prefs.edit().remove(prefKey).apply()
@@ -121,6 +127,7 @@ class AiKeyStore(context: Context) {
         private const val KEY_CF_ACCOUNT_ID = "enc_cf_account_id"
         private const val KEY_CF_API_TOKEN = "enc_cf_api_token"
         private const val KEY_GROQ = "enc_groq_api_key"
+        private const val KEY_DEBUG_MODE = "debug_mode_enabled"
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val KEY_ALIAS = "salman_ai_keys_aes_v1"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"

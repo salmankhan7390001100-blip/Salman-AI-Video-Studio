@@ -2,6 +2,8 @@ package com.example
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import com.example.ai.AiAttemptHistoryBuffer
+import com.example.ai.AiAttemptLog
 import com.example.ai.AiImageSize
 import com.example.ai.AiProvider
 import com.example.ai.AiResult
@@ -10,7 +12,12 @@ import com.example.ai.CloudflareAiClient
 import com.example.ai.ProviderHealthTracker
 import com.example.ai.ProviderTestLabel
 import com.example.ai.SharedAiService
+import com.example.ai.TestConnectionResult
+import com.example.ai.VideoUnderstandingHelper
 import com.example.ai.classifyProviderTestError
+import com.example.data.AiChatMessage
+import com.example.data.AiChatSession
+import com.example.data.AiHistoryJsonCodec
 import com.example.model.AiEditStyle
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -31,7 +38,7 @@ class SharedAiServiceUnitTest {
             SharedAiService.providerOrderFor(AiTaskType.CHAT)
         )
         assertEquals(
-            listOf(AiProvider.GROQ, AiProvider.GEMINI, AiProvider.CLOUDFLARE),
+            listOf(AiProvider.GROQ, AiProvider.CLOUDFLARE, AiProvider.GEMINI),
             SharedAiService.providerOrderFor(AiTaskType.VISION)
         )
         assertEquals(
@@ -78,9 +85,11 @@ class SharedAiServiceUnitTest {
         var now = 1_000_000L
         val tracker = ProviderHealthTracker(clockMs = { now })
 
-        // 404 does not trigger cooldown
-        tracker.recordHttpFailure(AiProvider.GROQ, 404)
-        assertFalse(tracker.isCoolingDown(AiProvider.GROQ))
+        // 400, 401, 403, 404 must NEVER trigger cooldown
+        listOf(400, 401, 403, 404).forEach { code ->
+            tracker.recordHttpFailure(AiProvider.GROQ, code)
+            assertFalse("Expected no cooldown for HTTP $code", tracker.isCoolingDown(AiProvider.GROQ))
+        }
 
         // 503 triggers 2-minute cooldown
         tracker.recordHttpFailure(AiProvider.GROQ, 503)
@@ -115,7 +124,7 @@ class SharedAiServiceUnitTest {
             ProviderTestLabel.SERVER_BUSY,
             classifyProviderTestError(AiResult.Error("High demand", statusCode = 503), hasKey = true)
         )
-        assertEquals("Server busy try later", ProviderTestLabel.SERVER_BUSY.text)
+        assertEquals("Server busy", ProviderTestLabel.SERVER_BUSY.text)
         assertEquals(
             ProviderTestLabel.SERVER_BUSY,
             classifyProviderTestError(AiResult.Error("Rate limit", statusCode = 429), hasKey = true)
@@ -124,6 +133,11 @@ class SharedAiServiceUnitTest {
             ProviderTestLabel.SERVER_BUSY,
             classifyProviderTestError(AiResult.Error("Request took too long"), hasKey = true)
         )
+
+        assertEquals("Working (200)", TestConnectionResult(ProviderTestLabel.WORKING, 200).displayText)
+        assertEquals("Key missing", TestConnectionResult(ProviderTestLabel.KEY_MISSING, null).displayText)
+        assertEquals("Key wrong (401)", TestConnectionResult(ProviderTestLabel.KEY_WRONG, 401).displayText)
+        assertEquals("Server busy (503)", TestConnectionResult(ProviderTestLabel.SERVER_BUSY, 503).displayText)
     }
 
     @Test
@@ -200,5 +214,100 @@ class SharedAiServiceUnitTest {
         val cues = SharedAiService.parseCaptionCues(cuesJson)
         assertEquals(1, cues.size)
         assertEquals("Welcome back", cues[0].text)
+    }
+
+    @Test
+    fun cloudflareVision_usesTopLevelDataUriAndDetectsAgreementError() {
+        val payload = CloudflareAiClient.buildVisionPayload(
+            question = "Is tasveer mein kya hai?",
+            imageBase64 = "YWJjMTIz"
+        )
+        assertEquals("data:image/jpeg;base64,YWJjMTIz", payload.getString("image"))
+        val msgs = payload.getJSONArray("messages")
+        assertEquals(1, msgs.length())
+        assertEquals("user", msgs.getJSONObject(0).getString("role"))
+        assertEquals("Is tasveer mein kya hai?", msgs.getJSONObject(0).getString("content"))
+
+        assertTrue(CloudflareAiClient.isLicenseAgreementError(403, """{"errors":[{"code":5016,"message":"Please accept"}]}"""))
+        assertTrue(CloudflareAiClient.isLicenseAgreementError(403, "You must accept the model agreement first"))
+        assertFalse(CloudflareAiClient.isLicenseAgreementError(401, "agreement 5016"))
+        assertFalse(CloudflareAiClient.isLicenseAgreementError(403, "Invalid API token"))
+    }
+
+    @Test
+    fun attemptHistoryBuffer_capsAt20EntriesNewestFirst() {
+        val buf = AiAttemptHistoryBuffer()
+        for (i in 1..25) {
+            buf.add(AiAttemptLog(task = "CHAT", provider = "Groq", model = "m$i", status = "200"))
+        }
+        val list = buf.snapshot()
+        assertEquals(20, list.size)
+        assertEquals("m25", list.first().model)
+        assertEquals("m6", list.last().model)
+    }
+
+    @Test
+    fun videoUnderstandingHelpers_computeTimestampsAndExactPrompt() {
+        val shortTs = VideoUnderstandingHelper.calculateFrameTimestampsMs(1_500L)
+        assertEquals(1, shortTs.size)
+
+        val medTs = VideoUnderstandingHelper.calculateFrameTimestampsMs(10_000L)
+        assertEquals(5, medTs.size)
+        assertTrue(medTs.zipWithNext().all { (a, b) -> a < b })
+
+        val longTs = VideoUnderstandingHelper.calculateFrameTimestampsMs(180_000L)
+        assertEquals(8, longTs.size)
+        assertTrue(longTs.first() > 0L && longTs.last() < 180_000L)
+
+        val prompt = VideoUnderstandingHelper.buildVideoUnderstandingPrompt(
+            durationSec = 24,
+            transcript = "Assalam o alaikum dosto",
+            question = "Is video mein kya hai?"
+        )
+        assertEquals(
+            "Ye ek video ke frames hain, tartib se diye gaye hain. Video ki kul lambai 24 seconds hai. Video mein boli gayi baat ye hai: Assalam o alaikum dosto. Ab user ke sawal ka jawab do: Is video mein kya hai?. Jawab usi zuban mein do jis mein sawal hai.",
+            prompt
+        )
+    }
+
+    @Test
+    fun aiHistoryJsonCodec_roundTripsVideoFieldsAndAttempts() {
+        val session = AiChatSession(
+            id = "s1",
+            title = "Video Test",
+            messages = listOf(
+                AiChatMessage(
+                    id = "m1",
+                    role = "user",
+                    text = "Explain this clip",
+                    videoPath = "/tmp/vid_1.mp4",
+                    videoDurationSec = 42,
+                    mediaContext = "Summary: sunset beach walk"
+                )
+            )
+        )
+        val encoded = AiHistoryJsonCodec.encodeSessions(listOf(session))
+        val decoded = AiHistoryJsonCodec.decodeSessions(encoded)
+        assertEquals(1, decoded.size)
+        val msg = decoded.first().messages.first()
+        assertEquals("/tmp/vid_1.mp4", msg.videoPath)
+        assertEquals(42, msg.videoDurationSec)
+        assertEquals("Summary: sunset beach walk", msg.mediaContext)
+
+        val attempts = listOf(
+            AiAttemptLog(
+                task = "VIDEO_QA",
+                provider = "Groq",
+                model = "qwen/qwen3.8-27b",
+                status = "200",
+                errorSnippet = "",
+                timestampMs = 123456L,
+                extraInfo = "frames=6, tx=OK"
+            )
+        )
+        val attDecoded = AiHistoryJsonCodec.decodeAttempts(AiHistoryJsonCodec.encodeAttempts(attempts))
+        assertEquals(1, attDecoded.size)
+        assertEquals("VIDEO_QA", attDecoded.first().task)
+        assertEquals("frames=6, tx=OK", attDecoded.first().extraInfo)
     }
 }

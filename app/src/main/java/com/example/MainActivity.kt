@@ -81,6 +81,8 @@ fun SalmanStudioApp(
     val scriptScenes by viewModel.scriptScenes.collectAsStateWithLifecycle()
     val scriptSceneAssets by viewModel.scriptSceneAssets.collectAsStateWithLifecycle()
     val captionCues by viewModel.captionCues.collectAsStateWithLifecycle()
+    val referenceVideo by viewModel.referenceVideo.collectAsStateWithLifecycle()
+    val isPreparingReferenceVideo by viewModel.isPreparingReferenceVideo.collectAsStateWithLifecycle()
 
     val showExportSheet by viewModel.showExportSheet.collectAsStateWithLifecycle()
     val exportState by viewModel.exportState.collectAsStateWithLifecycle()
@@ -94,12 +96,17 @@ fun SalmanStudioApp(
     val cloudflareTestState by personalAiViewModel.cloudflareTestState.collectAsStateWithLifecycle()
     val groqTestState by personalAiViewModel.groqTestState.collectAsStateWithLifecycle()
     val settingsNotice by personalAiViewModel.settingsNotice.collectAsStateWithLifecycle()
+    val debugMode by personalAiViewModel.debugMode.collectAsStateWithLifecycle()
+    val attemptLogs by personalAiViewModel.attemptLogs.collectAsStateWithLifecycle()
     val chatSessions by personalAiViewModel.chatSessions.collectAsStateWithLifecycle()
     val activeSessionId by personalAiViewModel.activeSessionId.collectAsStateWithLifecycle()
     val isChatSending by personalAiViewModel.isChatSending.collectAsStateWithLifecycle()
+    val chatProgressLabel by personalAiViewModel.chatProgressLabel.collectAsStateWithLifecycle()
     val chatError by personalAiViewModel.chatError.collectAsStateWithLifecycle()
     val pendingChatImagePath by personalAiViewModel.pendingChatImagePath.collectAsStateWithLifecycle()
     val isPreparingChatImage by personalAiViewModel.isPreparingChatImage.collectAsStateWithLifecycle()
+    val pendingChatVideo by personalAiViewModel.pendingChatVideo.collectAsStateWithLifecycle()
+    val isPreparingChatVideo by personalAiViewModel.isPreparingChatVideo.collectAsStateWithLifecycle()
     val isRecordingVoice by personalAiViewModel.isRecordingVoice.collectAsStateWithLifecycle()
     val isTranscribingVoice by personalAiViewModel.isTranscribingVoice.collectAsStateWithLifecycle()
     val transcribedDraftText by personalAiViewModel.transcribedDraftText.collectAsStateWithLifecycle()
@@ -258,6 +265,10 @@ fun SalmanStudioApp(
                         scriptScenes = scriptScenes,
                         scriptSceneAssets = scriptSceneAssets,
                         captionCues = captionCues,
+                        referenceVideo = referenceVideo,
+                        isPreparingReferenceVideo = isPreparingReferenceVideo,
+                        onAttachReferenceVideo = viewModel::attachReferenceVideo,
+                        onClearReferenceVideo = viewModel::clearReferenceVideo,
                         onBack = viewModel::navigateBack,
                         onSelectTab = viewModel::selectAiTab,
                         onRunAutoEdit = viewModel::runAutoEdit,
@@ -277,16 +288,21 @@ fun SalmanStudioApp(
                         sessions = chatSessions,
                         activeSessionId = activeSessionId,
                         isSending = isChatSending,
+                        progressLabel = chatProgressLabel,
                         errorBanner = chatError,
                         hasGeminiKey = savedAiKeys.hasGeminiKey,
                         hasAnyChatKey = savedAiKeys.hasGroqKey || savedAiKeys.hasCloudflareKeys || savedAiKeys.hasGeminiKey,
                         attachedImagePath = pendingChatImagePath,
                         isPreparingImage = isPreparingChatImage,
+                        attachedVideo = pendingChatVideo,
+                        isPreparingVideo = isPreparingChatVideo,
                         isRecordingVoice = isRecordingVoice,
                         isTranscribingVoice = isTranscribingVoice,
                         transcribedDraftText = transcribedDraftText,
                         onAttachImage = personalAiViewModel::attachChatImage,
                         onClearAttachedImage = personalAiViewModel::clearChatImage,
+                        onAttachVideo = personalAiViewModel::attachChatVideo,
+                        onClearAttachedVideo = personalAiViewModel::clearChatVideo,
                         onToggleVoiceRecording = personalAiViewModel::toggleVoiceRecording,
                         onConsumeTranscribedDraft = personalAiViewModel::consumeTranscribedDraft,
                         onVoicePermissionDenied = personalAiViewModel::reportVoicePermissionDenied,
@@ -347,6 +363,10 @@ fun SalmanStudioApp(
                         geminiTestState = geminiTestState,
                         cloudflareTestState = cloudflareTestState,
                         groqTestState = groqTestState,
+                        debugMode = debugMode,
+                        attemptLogs = attemptLogs,
+                        onToggleDebugMode = personalAiViewModel::setDebugMode,
+                        onClearAttemptLogs = personalAiViewModel::clearAttemptLogs,
                         onBack = viewModel::navigateBack,
                         onSaveGeminiKey = personalAiViewModel::saveGeminiKey,
                         onTestGemini = personalAiViewModel::testGeminiConnection,
