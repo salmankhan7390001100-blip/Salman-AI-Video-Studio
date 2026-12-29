@@ -59,13 +59,15 @@ object GroqClient {
         model: String,
         history: List<ChatTurn>,
         userMessage: String,
-        maxTokens: Int? = null
+        maxTokens: Int? = null,
+        systemInstruction: String? = null
     ): JSONObject {
+        val effectiveSystem = systemInstruction?.trim()?.takeIf { it.isNotEmpty() } ?: SYSTEM_INSTRUCTION
         val messages = JSONArray().apply {
             put(
                 JSONObject().apply {
                     put("role", "system")
-                    put("content", SYSTEM_INSTRUCTION)
+                    put("content", effectiveSystem)
                 }
             )
             history.takeLast(12).forEach { turn ->
@@ -223,6 +225,7 @@ object GroqClient {
         history: List<ChatTurn>,
         userMessage: String,
         taskLabel: String = "CHAT",
+        systemInstruction: String? = null,
         onAttempt: ((AiAttemptLog) -> Unit)? = null
     ): AiResult<String> = withContext(Dispatchers.IO) {
         val trimmedKey = apiKey.trim()
@@ -241,7 +244,7 @@ object GroqClient {
 
         var lastError: AiResult.Error? = null
         for (model in GROQ_CHAT_MODELS) {
-            val payload = buildChatPayload(model, history, cleanPrompt)
+            val payload = buildChatPayload(model, history, cleanPrompt, systemInstruction = systemInstruction)
             val attempt = executeChatRequest(trimmedKey, model, payload, taskLabel, onAttempt)
             if (attempt is AiResult.Success) {
                 return@withContext AiResult.Success(attempt.data.first)

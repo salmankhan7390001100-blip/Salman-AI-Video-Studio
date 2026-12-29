@@ -417,6 +417,7 @@ object PersonalAiClient {
         history: List<ChatTurn>,
         userMessage: String,
         taskLabel: String = "CHAT",
+        systemInstruction: String? = null,
         onAttempt: ((AiAttemptLog) -> Unit)? = null
     ): AiResult<String> = withContext(Dispatchers.IO) {
         val trimmedKey = apiKey.trim()
@@ -450,10 +451,11 @@ object PersonalAiClient {
             }
         )
 
+        val effectiveSystem = systemInstruction?.trim()?.takeIf { it.isNotEmpty() } ?: CHAT_SYSTEM_INSTRUCTION
         val payload = JSONObject().apply {
             put(
                 "system_instruction",
-                JSONObject().put("parts", JSONArray().put(JSONObject().put("text", CHAT_SYSTEM_INSTRUCTION)))
+                JSONObject().put("parts", JSONArray().put(JSONObject().put("text", effectiveSystem)))
             )
             put("contents", contents)
             put(
@@ -1215,7 +1217,8 @@ object PersonalAiClient {
         accountId: String,
         apiToken: String,
         history: List<ChatTurn>,
-        userMessage: String
+        userMessage: String,
+        systemInstruction: String? = null
     ): AiResult<String> = withContext(Dispatchers.IO) {
         val cleanId = accountId.trim()
         val cleanToken = apiToken.trim()
@@ -1236,11 +1239,12 @@ object PersonalAiClient {
             return@withContext AiResult.Error("No internet connection. Check Wi-Fi or mobile data.")
         }
 
+        val effectiveSystem = systemInstruction?.trim()?.takeIf { it.isNotEmpty() } ?: CHAT_SYSTEM_INSTRUCTION
         val messages = JSONArray().apply {
             put(
                 JSONObject().apply {
                     put("role", "system")
-                    put("content", CHAT_SYSTEM_INSTRUCTION)
+                    put("content", effectiveSystem)
                 }
             )
             history.takeLast(12).forEach { turn ->

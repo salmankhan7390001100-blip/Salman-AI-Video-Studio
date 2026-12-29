@@ -36,6 +36,75 @@ object SharedAiService {
     private const val TAG = "SharedAiService"
     const val FRIENDLY_BUSY_MESSAGE = "Abhi server busy hai, thodi der baad phir try karein."
     const val DEFAULT_IMAGE_QUESTION = "Is tasveer mein kya hai?"
+    internal const val IMAGE_PROMPT_TRANSLATOR_SYSTEM =
+        "You convert image instructions into one clear English image prompt. " +
+            "The user may write in Urdu, Roman Urdu or English. " +
+            "Rules: output ONLY the English prompt, nothing else. Keep every detail the user asked for. " +
+            "If user says same face, same person, do not make cartoon, realistic, write: photorealistic, keep the exact same face and identity. " +
+            "If user asks animated or cartoon style, write that style clearly. Never include both realistic and cartoon. " +
+            "Describe background, lighting, clothing, pose and camera angle. Maximum 60 words."
+
+    internal fun cleanTranslatedImagePrompt(raw: String): String {
+        val cleaned = raw
+            .replace(Regex("```[a-zA-Z]*"), "")
+            .replace("```", "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .trim('"', '\'', '“', '”', '‘', '’')
+            .removePrefix("Prompt:")
+            .removePrefix("English prompt:")
+            .removePrefix("Image prompt:")
+            .trim()
+        if (cleaned.isBlank()) return ""
+        val words = cleaned.split(" ").filter { it.isNotBlank() }
+        return if (words.size > 65) words.take(60).joinToString(" ") else cleaned
+    }
+
+    internal suspend fun translateImagePrompt(
+        context: Context,
+        keys: SavedAiKeys,
+        userPrompt: String,
+        style: AiImageStyle,
+        isEdit: Boolean,
+        onTaskAttempts: ((List<AiAttemptLog>) -> Unit)? = null
+    ): String {
+        val original = userPrompt.trim()
+        if (original.isEmpty()) return original
+        val taskInput = buildString {
+            append(if (isEdit) "Image edit instruction: " else "Image generation instruction: ")
+            append(original)
+            if (style != AiImageStyle.REAL_PHOTO) {
+                append(" (Preferred style: ").append(style.label).append(")")
+            }
+        }
+        return try {
+            val res = runTextTask(
+                context = context,
+                taskType = AiTaskType.CHAT,
+                keys = keys,
+                history = emptyList(),
+                prompt = taskInput,
+                systemInstruction = IMAGE_PROMPT_TRANSLATOR_SYSTEM,
+                onTaskAttempts = onTaskAttempts
+            )
+            if (res is AiResult.Success) {
+                val cleaned = cleanTranslatedImagePrompt(res.data)
+                if (cleaned.isNotEmpty() && !VideoUnderstandingHelper.isRefusalOrErrorText(cleaned)) {
+                    Log.i(TAG, "[PROMPT_TRANSLATE] Translated image prompt (${original.length} -> ${cleaned.length} chars)")
+                    cleaned
+                } else {
+                    Log.w(TAG, "[PROMPT_TRANSLATE] Empty/refusal output; using original prompt")
+                    original
+                }
+            } else {
+                Log.w(TAG, "[PROMPT_TRANSLATE] Failed; falling back to original prompt")
+                original
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "[PROMPT_TRANSLATE] Exception; falling back to original prompt: ${t.message}")
+            original
+        }
+    }
 
     internal fun buildPolishedImagePrompt(rawQuestion: String): String {
         val safeQuestion = rawQuestion.trim().ifBlank { DEFAULT_IMAGE_QUESTION }
@@ -89,6 +158,7 @@ object SharedAiService {
         keys: SavedAiKeys,
         history: List<ChatTurn> = emptyList(),
         prompt: String,
+        systemInstruction: String? = null,
         onTaskAttempts: ((List<AiAttemptLog>) -> Unit)? = null
     ): AiResult<String> = withContext(Dispatchers.IO) {
         val cleanPrompt = prompt.trim()
@@ -118,6 +188,7 @@ object SharedAiService {
                     history = history,
                     userMessage = cleanPrompt,
                     taskLabel = taskType.name,
+                    systemInstruction = systemInstruction,
                     onAttempt = collect
                 )
                 AiProvider.CLOUDFLARE -> {
@@ -126,7 +197,8 @@ object SharedAiService {
                         accountId = keys.cloudflareAccountId,
                         apiToken = keys.cloudflareApiToken,
                         history = history,
-                        userMessage = cleanPrompt
+                        userMessage = cleanPrompt,
+                        systemInstruction = systemInstruction
                     )
                     collect(
                         when (res) {
@@ -142,6 +214,7 @@ object SharedAiService {
                     history = history,
                     userMessage = cleanPrompt,
                     taskLabel = taskType.name,
+                    systemInstruction = systemInstruction,
                     onAttempt = collect
                 )
                 AiProvider.POLLINATIONS -> continue
@@ -421,15 +494,27 @@ object SharedAiService {
             return@withContext AiResult.Error(FRIENDLY_BUSY_MESSAGE)
         }
         val effectiveSize = if (size == AiImageSize.ORIGINAL) AiImageSize.SHORT_9_16 else size
-        val styledPrompt = if (style == AiImageStyle.REAL_PHOTO && cleanPrompt.length > 60) {
-            cleanPrompt
-        } else {
-            "$cleanPrompt, ${style.promptHint}"
-        }
         val taskLogs = mutableListOf<AiAttemptLog>()
         val collect: (AiAttemptLog) -> Unit = { log ->
             taskLogs.add(log)
             recordAttempt(log)
+        }
+        val translatedPrompt = translateImagePrompt(
+            context = context,
+            keys = keys,
+            userPrompt = cleanPrompt,
+            style = style,
+            isEdit = false,
+            onTaskAttempts = { logs -> taskLogs.addAll(logs) }
+        )
+        val wasTranslated = translatedPrompt != cleanPrompt
+        // Avoid mixing realistic + cartoon style hints when translator already built a complete English prompt.
+        val styledPrompt = if (wasTranslated) {
+            translatedPrompt
+        } else if (style == AiImageStyle.REAL_PHOTO && cleanPrompt.length > 60) {
+            cleanPrompt
+        } else {
+            "$cleanPrompt, ${style.promptHint}"
         }
 
         // Order: Cloudflare FLUX.2 klein-4b -> Cloudflare FLUX.1 schnell -> Pollinations classic
@@ -532,6 +617,7 @@ object SharedAiService {
         inputImageBytes: ByteArray,
         mimeType: String = "image/jpeg",
         inChat: Boolean = false,
+        onTranslatedPrompt: ((String) -> Unit)? = null,
         onTaskAttempts: ((List<AiAttemptLog>) -> Unit)? = null
     ): AiResult<Pair<GeneratedImagePayload, Pair<Int, Int>>> = withContext(Dispatchers.IO) {
         val cleanPrompt = prompt.trim()
@@ -540,15 +626,25 @@ object SharedAiService {
         }
 
         val (outW, outH) = resolveOutputDimensions(size, inputImageBytes)
-        val editInstruction = if (style == AiImageStyle.REAL_PHOTO) {
-            cleanPrompt
-        } else {
-            "$cleanPrompt, ${style.promptHint}"
-        }
         val taskLogs = mutableListOf<AiAttemptLog>()
         val collect: (AiAttemptLog) -> Unit = { log ->
             taskLogs.add(log)
             recordAttempt(log)
+        }
+        val translatedPrompt = translateImagePrompt(
+            context = context,
+            keys = keys,
+            userPrompt = cleanPrompt,
+            style = style,
+            isEdit = true,
+            onTaskAttempts = { logs -> taskLogs.addAll(logs) }
+        )
+        onTranslatedPrompt?.invoke(translatedPrompt)
+        val wasTranslated = translatedPrompt != cleanPrompt
+        val editInstruction = if (wasTranslated || style == AiImageStyle.REAL_PHOTO) {
+            translatedPrompt
+        } else {
+            "$translatedPrompt, ${style.promptHint}"
         }
 
         // Order: Cloudflare FLUX.2 klein-4b -> Cloudflare FLUX.2 klein-9b -> Gemini (NEVER Groq)

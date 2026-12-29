@@ -77,6 +77,7 @@ import com.example.data.AiGeneratedImageRecord
 import com.example.ui.components.NeonActionButton
 import com.example.ui.components.StudioChip
 import com.example.ui.theme.InterFontFamily
+import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.SpaceGroteskFontFamily
 import com.example.ui.theme.StudioAccent
 import com.example.ui.theme.StudioBg
@@ -105,6 +106,7 @@ fun AiImageScreen(
     hasAllKeys: Boolean,
     attachedImagePath: String? = null,
     isPreparingImage: Boolean = false,
+    debugMode: Boolean = false,
     onAttachImage: (Uri) -> Unit = {},
     onClearAttachedImage: () -> Unit = {},
     onBack: () -> Unit,
@@ -518,6 +520,15 @@ fun AiImageScreen(
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
+                        if (debugMode && record.expandedPrompt.isNotBlank() && record.expandedPrompt != record.originalPrompt) {
+                            Text(
+                                text = "EN prompt: ${record.expandedPrompt}",
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 10.sp,
+                                lineHeight = 13.sp,
+                                color = StudioTextSecondary
+                            )
+                        }
 
                         // Action Buttons Row 1
                         Row(

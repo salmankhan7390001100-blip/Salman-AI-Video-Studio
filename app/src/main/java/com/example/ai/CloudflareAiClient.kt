@@ -44,7 +44,7 @@ object CloudflareAiClient {
 
     internal fun rewriteFluxEditPrompt(userInstruction: String): String {
         val clean = userInstruction.trim()
-        return "Edit image 0: $clean. Keep the same person, same face, same pose and same composition. Change only what was asked."
+        return "Edit image 0: $clean. Keep the exact same face, same identity, same skin tone. Photorealistic. Change only what was asked."
     }
 
     internal fun isLicenseAgreementError(statusCode: Int, errorBody: String): Boolean {

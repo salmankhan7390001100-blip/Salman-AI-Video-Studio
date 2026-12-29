@@ -144,9 +144,32 @@ class SharedAiServiceUnitTest {
     fun cloudflareFlux2Helpers_rewritePromptAndResizeBelow512() {
         val rewritten = CloudflareAiClient.rewriteFluxEditPrompt("make background sunset")
         assertEquals(
-            "Edit image 0: make background sunset. Keep the same person, same face, same pose and same composition. Change only what was asked.",
+            "Edit image 0: make background sunset. Keep the exact same face, same identity, same skin tone. Photorealistic. Change only what was asked.",
             rewritten
         )
+    }
+
+    @Test
+    fun imagePromptTranslator_cleansOutputAndPreservesExactSystemRules() {
+        assertEquals(
+            "You convert image instructions into one clear English image prompt. " +
+                "The user may write in Urdu, Roman Urdu or English. " +
+                "Rules: output ONLY the English prompt, nothing else. Keep every detail the user asked for. " +
+                "If user says same face, same person, do not make cartoon, realistic, write: photorealistic, keep the exact same face and identity. " +
+                "If user asks animated or cartoon style, write that style clearly. Never include both realistic and cartoon. " +
+                "Describe background, lighting, clothing, pose and camera angle. Maximum 60 words.",
+            SharedAiService.IMAGE_PROMPT_TRANSLATOR_SYSTEM
+        )
+        assertEquals(
+            "Photorealistic portrait at sunset",
+            SharedAiService.cleanTranslatedImagePrompt("```\"Prompt: Photorealistic portrait at sunset\"```")
+        )
+        val eightyWords = (1..80).joinToString(" ") { "word$it" }
+        assertEquals(60, SharedAiService.cleanTranslatedImagePrompt(eightyWords).split(" ").size)
+    }
+
+    @Test
+    fun cloudflareResize_capsLongestSideAt512() {
 
         val large = Bitmap.createBitmap(1200, 800, Bitmap.Config.ARGB_8888)
         val raw = ByteArrayOutputStream().apply {

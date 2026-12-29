@@ -55,6 +55,17 @@ class GroqIntegrationUnitTest {
 
         val replyJson = """{"choices":[{"message":{"role":"assistant","content":"I am doing great!"}}]}"""
         assertEquals("I am doing great!", GroqClient.parseChatReply(replyJson))
+
+        val overridePayload = GroqClient.buildChatPayload(
+            model = "openai/gpt-oss-120b",
+            history = emptyList(),
+            userMessage = "sunset car",
+            systemInstruction = "Custom translator system"
+        )
+        assertEquals(
+            "Custom translator system",
+            overridePayload.getJSONArray("messages").getJSONObject(0).getString("content")
+        )
     }
 
     @Test

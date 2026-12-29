@@ -883,6 +883,7 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
                 val imageBytes = withContext(Dispatchers.IO) {
                     runCatching { File(editPath).readBytes() }.getOrDefault(ByteArray(0))
                 }
+                var translatedEditPrompt = description
                 val editResult = SharedAiService.runImageEdit(
                     context = getApplication(),
                     keys = savedKeys,
@@ -891,7 +892,8 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
                     size = editSize,
                     inputImageBytes = imageBytes,
                     mimeType = "image/jpeg",
-                    inChat = false
+                    inChat = false,
+                    onTranslatedPrompt = { translatedEditPrompt = it }
                 )
                 when (editResult) {
                     is AiResult.Success -> {
@@ -904,7 +906,7 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
                         val record = AiGeneratedImageRecord(
                             id = recordId,
                             originalPrompt = description,
-                            expandedPrompt = "Edited image: $description (${style.label})",
+                            expandedPrompt = translatedEditPrompt,
                             styleLabel = "${style.label} Edit",
                             sizeLabel = editSize.label,
                             width = dims.first,

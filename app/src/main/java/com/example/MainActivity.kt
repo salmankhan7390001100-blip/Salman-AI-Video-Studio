@@ -331,6 +331,7 @@ fun SalmanStudioApp(
                         hasAllKeys = savedAiKeys.hasGeminiKey || savedAiKeys.hasCloudflareKeys,
                         attachedImagePath = pendingEditImagePath,
                         isPreparingImage = isPreparingEditImage,
+                        debugMode = debugMode,
                         onAttachImage = personalAiViewModel::attachEditImage,
                         onClearAttachedImage = personalAiViewModel::clearEditImage,
                         onBack = viewModel::navigateBack,
