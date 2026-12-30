@@ -1,7 +1,9 @@
-name: Build Debug APK
+name: Build Android APK
 
 on:
   push:
+    branches:
+      - main
   workflow_dispatch:
 
 jobs:
@@ -17,6 +19,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
 
       - name: Make gradlew executable
         run: chmod +x ./gradlew
@@ -39,12 +42,19 @@ jobs:
             fi
           fi
 
-      - name: Build Debug APK
-        run: ./gradlew assembleDebug
+      - name: Build Release APK (falls back to debug signing when upload keystore secrets are missing)
+        env:
+          KEYSTORE_PATH: ${{ secrets.KEYSTORE_PATH }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: ./gradlew assembleRelease --stacktrace
 
-      - name: Upload SalmanAI-APK artifact
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: SalmanAI-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: app-apk
+          path: |
+            app/build/outputs/apk/release/*.apk
+            app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
