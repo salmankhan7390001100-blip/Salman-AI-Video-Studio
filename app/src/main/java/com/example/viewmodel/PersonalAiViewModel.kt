@@ -10,6 +10,7 @@ import com.example.ai.AiImageStyle
 import com.example.ai.AiKeyStore
 import com.example.ai.AiResult
 import com.example.ai.AiTaskType
+import com.example.ai.AiVideoProviders
 import com.example.ai.AudioRecorderHelper
 import com.example.ai.ChatTurn
 import com.example.ai.ImageLoadResult
@@ -69,6 +70,15 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
 
     private val _groqTestState = MutableStateFlow<ConnectionTestState>(ConnectionTestState.Idle)
     val groqTestState: StateFlow<ConnectionTestState> = _groqTestState.asStateFlow()
+
+    private val _agnesTestState = MutableStateFlow<ConnectionTestState>(ConnectionTestState.Idle)
+    val agnesTestState: StateFlow<ConnectionTestState> = _agnesTestState.asStateFlow()
+
+    private val _clodTestState = MutableStateFlow<ConnectionTestState>(ConnectionTestState.Idle)
+    val clodTestState: StateFlow<ConnectionTestState> = _clodTestState.asStateFlow()
+
+    private val _magicHourTestState = MutableStateFlow<ConnectionTestState>(ConnectionTestState.Idle)
+    val magicHourTestState: StateFlow<ConnectionTestState> = _magicHourTestState.asStateFlow()
 
     private val _settingsNotice = MutableStateFlow<String?>(null)
     val settingsNotice: StateFlow<String?> = _settingsNotice.asStateFlow()
@@ -314,6 +324,78 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
             _groqTestState.value = ConnectionTestState.Testing
             val res = SharedAiService.testGroqDetailed(getApplication(), keyToUse)
             _groqTestState.value = mapTestResult(res)
+        }
+    }
+
+    fun saveAgnesKey(apiKey: String) {
+        val trimmed = apiKey.trim()
+        val ok = keyStore.saveAgnesKey(trimmed)
+        if (ok) {
+            _keys.value = _keys.value.copy(agnesApiKey = trimmed)
+            _agnesTestState.value = ConnectionTestState.Idle
+            _settingsNotice.value = if (trimmed.isEmpty()) "Key removed" else "Key saved on this phone"
+        } else {
+            _settingsNotice.value = "Could not save key safely on this device"
+        }
+    }
+
+    fun testAgnesConnection(draftKey: String) {
+        val keyToUse = draftKey.trim().ifEmpty { _keys.value.agnesApiKey }
+        if (keyToUse.isNotEmpty() && keyToUse != _keys.value.agnesApiKey) {
+            saveAgnesKey(keyToUse)
+        }
+        viewModelScope.launch {
+            _agnesTestState.value = ConnectionTestState.Testing
+            val res = AiVideoProviders.testAgnes(getApplication(), keyToUse)
+            _agnesTestState.value = mapTestResult(res)
+        }
+    }
+
+    fun saveClodKey(apiKey: String) {
+        val trimmed = apiKey.trim()
+        val ok = keyStore.saveClodKey(trimmed)
+        if (ok) {
+            _keys.value = _keys.value.copy(clodApiKey = trimmed)
+            _clodTestState.value = ConnectionTestState.Idle
+            _settingsNotice.value = if (trimmed.isEmpty()) "Key removed" else "Key saved on this phone"
+        } else {
+            _settingsNotice.value = "Could not save key safely on this device"
+        }
+    }
+
+    fun testClodConnection(draftKey: String) {
+        val keyToUse = draftKey.trim().ifEmpty { _keys.value.clodApiKey }
+        if (keyToUse.isNotEmpty() && keyToUse != _keys.value.clodApiKey) {
+            saveClodKey(keyToUse)
+        }
+        viewModelScope.launch {
+            _clodTestState.value = ConnectionTestState.Testing
+            val res = AiVideoProviders.testClod(getApplication(), keyToUse)
+            _clodTestState.value = mapTestResult(res)
+        }
+    }
+
+    fun saveMagicHourKey(apiKey: String) {
+        val trimmed = apiKey.trim()
+        val ok = keyStore.saveMagicHourKey(trimmed)
+        if (ok) {
+            _keys.value = _keys.value.copy(magicHourApiKey = trimmed)
+            _magicHourTestState.value = ConnectionTestState.Idle
+            _settingsNotice.value = if (trimmed.isEmpty()) "Key removed" else "Key saved on this phone"
+        } else {
+            _settingsNotice.value = "Could not save key safely on this device"
+        }
+    }
+
+    fun testMagicHourConnection(draftKey: String) {
+        val keyToUse = draftKey.trim().ifEmpty { _keys.value.magicHourApiKey }
+        if (keyToUse.isNotEmpty() && keyToUse != _keys.value.magicHourApiKey) {
+            saveMagicHourKey(keyToUse)
+        }
+        viewModelScope.launch {
+            _magicHourTestState.value = ConnectionTestState.Testing
+            val res = AiVideoProviders.testMagicHour(getApplication(), keyToUse)
+            _magicHourTestState.value = mapTestResult(res)
         }
     }
 

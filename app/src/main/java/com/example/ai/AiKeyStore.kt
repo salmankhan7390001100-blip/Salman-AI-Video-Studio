@@ -18,11 +18,17 @@ data class SavedAiKeys(
     val geminiApiKey: String = "",
     val cloudflareAccountId: String = "",
     val cloudflareApiToken: String = "",
-    val groqApiKey: String = ""
+    val groqApiKey: String = "",
+    val agnesApiKey: String = "",
+    val clodApiKey: String = "",
+    val magicHourApiKey: String = ""
 ) {
     val hasGeminiKey: Boolean get() = geminiApiKey.isNotBlank()
     val hasCloudflareKeys: Boolean get() = cloudflareAccountId.isNotBlank() && cloudflareApiToken.isNotBlank()
     val hasGroqKey: Boolean get() = groqApiKey.isNotBlank()
+    val hasAgnesKey: Boolean get() = agnesApiKey.isNotBlank()
+    val hasClodKey: Boolean get() = clodApiKey.isNotBlank()
+    val hasMagicHourKey: Boolean get() = magicHourApiKey.isNotBlank()
 }
 
 class AiKeyStore(context: Context) {
@@ -34,7 +40,10 @@ class AiKeyStore(context: Context) {
         geminiApiKey = readSecret(KEY_GEMINI),
         cloudflareAccountId = readSecret(KEY_CF_ACCOUNT_ID),
         cloudflareApiToken = readSecret(KEY_CF_API_TOKEN),
-        groqApiKey = readSecret(KEY_GROQ)
+        groqApiKey = readSecret(KEY_GROQ),
+        agnesApiKey = readSecret(KEY_AGNES),
+        clodApiKey = readSecret(KEY_CLOD),
+        magicHourApiKey = readSecret(KEY_MAGIC_HOUR)
     )
 
     fun saveGeminiKey(apiKey: String): Boolean =
@@ -49,6 +58,15 @@ class AiKeyStore(context: Context) {
     fun saveGroqKey(apiKey: String): Boolean =
         writeSecret(KEY_GROQ, apiKey.trim())
 
+    fun saveAgnesKey(apiKey: String): Boolean =
+        writeSecret(KEY_AGNES, apiKey.trim())
+
+    fun saveClodKey(apiKey: String): Boolean =
+        writeSecret(KEY_CLOD, apiKey.trim())
+
+    fun saveMagicHourKey(apiKey: String): Boolean =
+        writeSecret(KEY_MAGIC_HOUR, apiKey.trim())
+
     fun clearGeminiKey() {
         prefs.edit().remove(KEY_GEMINI).apply()
     }
@@ -59,6 +77,37 @@ class AiKeyStore(context: Context) {
 
     fun clearGroqKey() {
         prefs.edit().remove(KEY_GROQ).apply()
+    }
+
+    fun clearAgnesKey() {
+        prefs.edit().remove(KEY_AGNES).apply()
+    }
+
+    fun clearClodKey() {
+        prefs.edit().remove(KEY_CLOD).apply()
+    }
+
+    fun clearMagicHourKey() {
+        prefs.edit().remove(KEY_MAGIC_HOUR).apply()
+    }
+
+    fun getClodDailyUseCount(dayKey: String = currentDayKey()): Int =
+        if (prefs.getString(KEY_CLOD_DAY, "") == dayKey) prefs.getInt(KEY_CLOD_DAY_COUNT, 0) else 0
+
+    fun recordClodUse(dayKey: String = currentDayKey()) {
+        val current = getClodDailyUseCount(dayKey)
+        prefs.edit()
+            .putString(KEY_CLOD_DAY, dayKey)
+            .putInt(KEY_CLOD_DAY_COUNT, current + 1)
+            .apply()
+    }
+
+    fun canUseClodToday(maxDailyUses: Int = CLOD_FREE_DAILY_LIMIT, dayKey: String = currentDayKey()): Boolean =
+        getClodDailyUseCount(dayKey) < maxDailyUses
+
+    private fun currentDayKey(): String {
+        val sdf = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+        return sdf.format(java.util.Date())
     }
 
     fun isDebugModeEnabled(): Boolean = prefs.getBoolean(KEY_DEBUG_MODE, false)
@@ -127,6 +176,12 @@ class AiKeyStore(context: Context) {
         private const val KEY_CF_ACCOUNT_ID = "enc_cf_account_id"
         private const val KEY_CF_API_TOKEN = "enc_cf_api_token"
         private const val KEY_GROQ = "enc_groq_api_key"
+        private const val KEY_AGNES = "enc_agnes_api_key"
+        private const val KEY_CLOD = "enc_clod_api_key"
+        private const val KEY_MAGIC_HOUR = "enc_magic_hour_api_key"
+        private const val KEY_CLOD_DAY = "internal_v2_day"
+        private const val KEY_CLOD_DAY_COUNT = "internal_v2_day_count"
+        const val CLOD_FREE_DAILY_LIMIT = 5
         private const val KEY_DEBUG_MODE = "debug_mode_enabled"
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val KEY_ALIAS = "salman_ai_keys_aes_v1"

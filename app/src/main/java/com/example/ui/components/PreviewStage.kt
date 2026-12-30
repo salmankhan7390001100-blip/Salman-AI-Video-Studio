@@ -96,11 +96,14 @@ import com.example.ui.theme.InterFontFamily
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.MontserratFontFamily
 import com.example.ui.theme.SpaceGroteskFontFamily
+import com.example.ui.theme.StudioBg
 import com.example.ui.theme.StudioBorder
 import com.example.ui.theme.StudioError
 import com.example.ui.theme.StudioNeon
 import com.example.ui.theme.StudioPanel
+import com.example.ui.theme.StudioSurfaceElevated
 import com.example.ui.theme.StudioTextMuted
+import com.example.ui.theme.StudioTextPrimary
 import com.example.ui.theme.StudioTextSecondary
 import com.example.ui.theme.UrduArabicFontFamily
 import com.example.utils.buildAndroidColorFilter
@@ -612,7 +615,7 @@ fun PreviewStage(
                             .fillMaxSize()
                             .background(
                                 Brush.radialGradient(
-                                    colors = listOf(Color(0xFF0F2540), Color(project.settings.backgroundColorHex)),
+                                    colors = listOf(StudioSurfaceElevated, StudioBg),
                                     center = Offset(stageWidthPx * 0.5f, stageHeightPx * 0.4f),
                                     radius = stageWidthPx * 0.9f
                                 )
@@ -668,7 +671,7 @@ fun PreviewStage(
                         .align(Alignment.TopStart)
                         .padding(8.dp)
                         .clip(RoundedCornerShape(6.dp))
-                        .background(Color(0x99060913))
+                        .background(Color(0xE6FFFFFF))
                         .border(1.dp, StudioNeon.copy(alpha = 0.8f), RoundedCornerShape(6.dp))
                         .padding(horizontal = 6.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -788,7 +791,7 @@ fun PreviewStage(
                         .align(Alignment.Center)
                         .padding(16.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xE6101624))
+                        .background(Color(0xF2FFFFFF))
                         .border(1.dp, StudioError.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
                         .padding(14.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -798,7 +801,7 @@ fun PreviewStage(
                     Text(
                         text = videoError ?: "",
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color.White,
+                        color = StudioTextPrimary,
                         textAlign = TextAlign.Center
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -946,7 +949,7 @@ private fun LiveImageOrCardLayer(
                             .fillMaxSize()
                             .background(
                                 Brush.linearGradient(
-                                    listOf(Color(0xFF0A1629), Color(clip.accentHex).copy(alpha = 0.72f), Color(0xFF060913))
+                                    listOf(StudioPanel, Color(clip.accentHex).copy(alpha = 0.22f), StudioBg)
                                 )
                             ),
                         contentAlignment = Alignment.Center
@@ -958,7 +961,7 @@ private fun LiveImageOrCardLayer(
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 15.sp,
                                 letterSpacing = 1.5.sp,
-                                color = Color.White.copy(alpha = 0.85f),
+                                color = StudioTextPrimary,
                                 textAlign = TextAlign.Center
                             )
                             Text(

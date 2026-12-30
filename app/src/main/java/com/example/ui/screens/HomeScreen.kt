@@ -97,6 +97,7 @@ fun HomeScreen(
     onOpenAiTool: (AiToolTab) -> Unit,
     onOpenAiChat: () -> Unit,
     onOpenAiImage: () -> Unit,
+    onOpenAiVideo: () -> Unit = {},
     onOpenSettings: () -> Unit,
     onDuplicateProject: (VideoProject) -> Unit,
     onDeleteProject: (String) -> Unit
@@ -191,9 +192,9 @@ fun HomeScreen(
                         .background(
                             Brush.horizontalGradient(
                                 listOf(
-                                    Color(0xE8060913),
-                                    Color(0xB3060913),
-                                    Color(0x33060913)
+                                    Color(0xF2FFFFFF),
+                                    Color(0xD9FFFFFF),
+                                    Color(0x59FFFFFF)
                                 )
                             )
                         )
@@ -226,7 +227,7 @@ fun HomeScreen(
                             modifier = Modifier.testTag("new_project_button")
                         )
                         Surface(
-                            color = Color(0xCC111A2E),
+                            color = Color(0xF0FFFFFF),
                             shape = RoundedCornerShape(14.dp),
                             border = androidx.compose.foundation.BorderStroke(1.dp, StudioBorder),
                             modifier = Modifier
@@ -274,6 +275,15 @@ fun HomeScreen(
                             icon = Icons.Rounded.Image,
                             accent = StudioAccent,
                             onClick = onOpenAiImage
+                        )
+                    }
+                    item {
+                        AiToolCard(
+                            title = "AI Video",
+                            subtitle = "HD 3–10s Text & Image to Video",
+                            icon = Icons.Rounded.MovieCreation,
+                            accent = StudioNeon,
+                            onClick = onOpenAiVideo
                         )
                     }
                     item {
@@ -452,7 +462,7 @@ private fun ProjectCard(
                     .align(Alignment.BottomEnd)
                     .padding(4.dp)
                     .clip(RoundedCornerShape(6.dp))
-                    .background(Color(0xD0060913))
+                    .background(Color(0xE6FFFFFF))
                     .padding(horizontal = 5.dp, vertical = 2.dp)
             ) {
                 Text(

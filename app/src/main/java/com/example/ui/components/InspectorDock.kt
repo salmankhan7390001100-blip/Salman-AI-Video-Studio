@@ -167,7 +167,7 @@ fun InspectorDock(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color(0xFF060A14))
+                .background(StudioPanel)
                 .border(width = 1.dp, color = StudioBorder)
                 .navigationBarsPadding()
                 .horizontalScroll(tabScrollState)

@@ -74,7 +74,7 @@ import java.util.UUID
 private const val TAG = "StudioViewModel"
 private const val MAX_HISTORY = 30
 
-enum class StudioScreen { HOME, EDITOR, AI_STUDIO, AI_CHAT, AI_IMAGE, SETTINGS }
+enum class StudioScreen { HOME, EDITOR, AI_STUDIO, AI_CHAT, AI_IMAGE, AI_VIDEO, SETTINGS }
 enum class EditorToolTab(val label: String) {
     MEDIA("Media"),
     EDIT("Edit"),
@@ -251,6 +251,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _currentScreen.value = StudioScreen.AI_IMAGE
     }
 
+    fun openAiVideo() {
+        pausePlayback()
+        _currentScreen.value = StudioScreen.AI_VIDEO
+    }
+
     fun openSettings() {
         pausePlayback()
         val cur = _currentScreen.value
@@ -266,7 +271,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             StudioScreen.SETTINGS -> {
                 _currentScreen.value = screenBeforeSettings
             }
-            StudioScreen.AI_CHAT, StudioScreen.AI_IMAGE -> {
+            StudioScreen.AI_CHAT, StudioScreen.AI_IMAGE, StudioScreen.AI_VIDEO -> {
                 _currentScreen.value = StudioScreen.HOME
             }
             StudioScreen.AI_STUDIO -> {

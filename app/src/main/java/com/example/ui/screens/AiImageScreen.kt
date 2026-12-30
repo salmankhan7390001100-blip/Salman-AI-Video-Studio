@@ -625,7 +625,7 @@ fun AiImageScreen(
                                         modifier = Modifier
                                             .align(Alignment.BottomCenter)
                                             .fillMaxWidth()
-                                            .background(Color(0xBB060913))
+                                            .background(Color(0xE6FFFFFF))
                                             .padding(horizontal = 6.dp, vertical = 4.dp)
                                     ) {
                                         Text(
@@ -656,7 +656,7 @@ fun AiImageScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color(0xF5060913))
+                    .background(StudioBg)
                     .statusBarsPadding()
                     .navigationBarsPadding()
             ) {
@@ -682,9 +682,10 @@ fun AiImageScreen(
                         onClick = { fullScreenRecord = null },
                         modifier = Modifier
                             .clip(CircleShape)
-                            .background(Color(0x99111A2E))
+                            .background(StudioPanel)
+                            .border(1.dp, StudioBorder, CircleShape)
                     ) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Close full screen", tint = Color.White)
+                        Icon(Icons.Rounded.Close, contentDescription = "Close full screen", tint = StudioTextPrimary)
                     }
                     Text(
                         text = "${record.sizeLabel} • ${record.styleLabel}",
@@ -698,7 +699,8 @@ fun AiImageScreen(
                         },
                         modifier = Modifier
                             .clip(CircleShape)
-                            .background(Color(0x99111A2E))
+                            .background(StudioPanel)
+                            .border(1.dp, StudioBorder, CircleShape)
                     ) {
                         Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete image", tint = StudioError)
                     }
@@ -709,7 +711,7 @@ fun AiImageScreen(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .background(Color(0xCC0B1120))
+                        .background(StudioPanel)
                         .padding(horizontal = 12.dp, vertical = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {

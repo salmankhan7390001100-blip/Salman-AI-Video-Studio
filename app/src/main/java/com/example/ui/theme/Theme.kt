@@ -3,25 +3,25 @@ package com.example.ui.theme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
-import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
-private val StudioDarkColorScheme = darkColorScheme(
+private val StudioLightColorScheme = lightColorScheme(
     primary = StudioNeon,
     onPrimary = StudioOnPrimary,
-    primaryContainer = Color(0xFF003647),
-    onPrimaryContainer = Color(0xFFB3F0FF),
+    primaryContainer = Color(0xFFD6F1FA),
+    onPrimaryContainer = Color(0xFF004C66),
     secondary = StudioAccent,
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFF172554),
-    onSecondaryContainer = Color(0xFFBFDBFE),
+    secondaryContainer = Color(0xFFDBEAFE),
+    onSecondaryContainer = Color(0xFF1E3A8A),
     tertiary = TrackTextColor,
     onTertiary = Color.White,
     background = StudioBg,
     onBackground = StudioTextPrimary,
-    surface = StudioPanel,
+    surface = StudioBg,
     onSurface = StudioTextPrimary,
     surfaceVariant = StudioSurface,
     onSurfaceVariant = StudioTextSecondary,
@@ -29,13 +29,13 @@ private val StudioDarkColorScheme = darkColorScheme(
     surfaceContainerLow = StudioPanel,
     surfaceContainer = StudioSurface,
     surfaceContainerHigh = StudioSurfaceElevated,
-    surfaceContainerHighest = Color(0xFF1E2D4A),
+    surfaceContainerHighest = Color(0xFFE5E5E5),
     outline = StudioBorder,
-    outlineVariant = Color(0xFF152036),
+    outlineVariant = Color(0xFFEAEAEA),
     error = StudioError,
     onError = Color.White,
-    errorContainer = Color(0xFF450A0A),
-    onErrorContainer = Color(0xFFFECACA)
+    errorContainer = Color(0xFFFEE2E2),
+    onErrorContainer = Color(0xFF7F1D1D)
 )
 
 private val StudioShapes = Shapes(
@@ -49,7 +49,7 @@ private val StudioShapes = Shapes(
 @Composable
 fun SalmanStudioTheme(content: @Composable () -> Unit) {
     MaterialTheme(
-        colorScheme = StudioDarkColorScheme,
+        colorScheme = StudioLightColorScheme,
         typography = StudioTypography,
         shapes = StudioShapes,
         content = content

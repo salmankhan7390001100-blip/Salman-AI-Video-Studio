@@ -1,7 +1,9 @@
 package com.example
 
+import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -29,6 +31,7 @@ import com.example.ui.components.ExportSheet
 import com.example.ui.screens.AiChatScreen
 import com.example.ui.screens.AiImageScreen
 import com.example.ui.screens.AiStudioScreen
+import com.example.ui.screens.AiVideoGeneratorScreen
 import com.example.ui.screens.EditorScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.SettingsKeysScreen
@@ -37,6 +40,7 @@ import com.example.ui.theme.StudioBg
 import com.example.viewmodel.PersonalAiViewModel
 import com.example.viewmodel.StudioScreen
 import com.example.viewmodel.StudioViewModel
+import com.example.viewmodel.VideoGeneratorViewModel
 import java.io.File
 
 class MainActivity : ComponentActivity() {
@@ -46,8 +50,11 @@ class MainActivity : ComponentActivity() {
         // STEP 1: Configure Firebase App Check with launch intent before UI or ViewModels
         configureAppCheck(this, intent)
 
-        // STEP 2: Full edge-to-edge display
-        enableEdgeToEdge()
+        // STEP 2: Full edge-to-edge display with white status & navigation bars and dark icons
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.light(AndroidColor.WHITE, AndroidColor.WHITE),
+            navigationBarStyle = SystemBarStyle.light(AndroidColor.WHITE, AndroidColor.WHITE)
+        )
 
         // STEP 3: Render Compose Studio UI
         setContent {
@@ -61,7 +68,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun SalmanStudioApp(
     viewModel: StudioViewModel = viewModel(),
-    personalAiViewModel: PersonalAiViewModel = viewModel()
+    personalAiViewModel: PersonalAiViewModel = viewModel(),
+    videoGeneratorViewModel: VideoGeneratorViewModel = viewModel()
 ) {
     val screen by viewModel.currentScreen.collectAsStateWithLifecycle()
     val projects by viewModel.projects.collectAsStateWithLifecycle()
@@ -95,6 +103,9 @@ fun SalmanStudioApp(
     val geminiTestState by personalAiViewModel.geminiTestState.collectAsStateWithLifecycle()
     val cloudflareTestState by personalAiViewModel.cloudflareTestState.collectAsStateWithLifecycle()
     val groqTestState by personalAiViewModel.groqTestState.collectAsStateWithLifecycle()
+    val agnesTestState by personalAiViewModel.agnesTestState.collectAsStateWithLifecycle()
+    val clodTestState by personalAiViewModel.clodTestState.collectAsStateWithLifecycle()
+    val magicHourTestState by personalAiViewModel.magicHourTestState.collectAsStateWithLifecycle()
     val settingsNotice by personalAiViewModel.settingsNotice.collectAsStateWithLifecycle()
     val debugMode by personalAiViewModel.debugMode.collectAsStateWithLifecycle()
     val attemptLogs by personalAiViewModel.attemptLogs.collectAsStateWithLifecycle()
@@ -122,6 +133,20 @@ fun SalmanStudioApp(
     val isPreparingEditImage by personalAiViewModel.isPreparingEditImage.collectAsStateWithLifecycle()
     val aiActionMessage by personalAiViewModel.actionMessage.collectAsStateWithLifecycle()
 
+    // AI Video Generator state
+    val videoMode by videoGeneratorViewModel.mode.collectAsStateWithLifecycle()
+    val videoPrompt by videoGeneratorViewModel.prompt.collectAsStateWithLifecycle()
+    val videoInputImagePath by videoGeneratorViewModel.inputImagePath.collectAsStateWithLifecycle()
+    val videoIsPreparingImage by videoGeneratorViewModel.isPreparingImage.collectAsStateWithLifecycle()
+    val videoAspectRatio by videoGeneratorViewModel.aspectRatio.collectAsStateWithLifecycle()
+    val videoDurationSec by videoGeneratorViewModel.durationSec.collectAsStateWithLifecycle()
+    val videoIsGenerating by videoGeneratorViewModel.isGenerating.collectAsStateWithLifecycle()
+    val videoElapsedSeconds by videoGeneratorViewModel.elapsedSeconds.collectAsStateWithLifecycle()
+    val videoStatusText by videoGeneratorViewModel.statusText.collectAsStateWithLifecycle()
+    val videoErrorMessage by videoGeneratorViewModel.errorMessage.collectAsStateWithLifecycle()
+    val videoResult by videoGeneratorViewModel.resultVideo.collectAsStateWithLifecycle()
+    val videoActionMessage by videoGeneratorViewModel.actionMessage.collectAsStateWithLifecycle()
+
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(statusMessage) {
@@ -142,6 +167,13 @@ fun SalmanStudioApp(
         aiActionMessage?.let { msg ->
             snackbarHostState.showSnackbar(msg)
             personalAiViewModel.clearActionMessage()
+        }
+    }
+
+    LaunchedEffect(videoActionMessage) {
+        videoActionMessage?.let { msg ->
+            snackbarHostState.showSnackbar(msg)
+            videoGeneratorViewModel.clearActionMessage()
         }
     }
 
@@ -184,6 +216,7 @@ fun SalmanStudioApp(
                         onOpenAiTool = { tab -> viewModel.openAiStudio(tab, null) },
                         onOpenAiChat = viewModel::openAiChat,
                         onOpenAiImage = viewModel::openAiImage,
+                        onOpenAiVideo = viewModel::openAiVideo,
                         onOpenSettings = viewModel::openSettings,
                         onDuplicateProject = viewModel::duplicateProject,
                         onDeleteProject = viewModel::deleteProject
@@ -358,12 +391,47 @@ fun SalmanStudioApp(
                     )
                 }
 
+                StudioScreen.AI_VIDEO -> {
+                    AiVideoGeneratorScreen(
+                        mode = videoMode,
+                        prompt = videoPrompt,
+                        inputImagePath = videoInputImagePath,
+                        isPreparingImage = videoIsPreparingImage,
+                        aspectRatio = videoAspectRatio,
+                        durationSec = videoDurationSec,
+                        isGenerating = videoIsGenerating,
+                        elapsedSeconds = videoElapsedSeconds,
+                        statusText = videoStatusText,
+                        errorMessage = videoErrorMessage,
+                        resultVideo = videoResult,
+                        imageHistory = imageHistory,
+                        onBack = viewModel::navigateBack,
+                        onModeChange = videoGeneratorViewModel::setMode,
+                        onPromptChange = videoGeneratorViewModel::setPrompt,
+                        onAttachGalleryImage = videoGeneratorViewModel::attachGalleryImage,
+                        onSelectGeneratedImage = videoGeneratorViewModel::selectGeneratedImage,
+                        onClearInputImage = videoGeneratorViewModel::clearInputImage,
+                        onSelectRatio = videoGeneratorViewModel::setAspectRatio,
+                        onSelectDuration = videoGeneratorViewModel::setDurationSec,
+                        onGenerate = videoGeneratorViewModel::generateVideo,
+                        onCancel = videoGeneratorViewModel::cancelGeneration,
+                        onRetry = videoGeneratorViewModel::makeAgain,
+                        onSaveToGallery = videoGeneratorViewModel::saveResultToGallery,
+                        onShare = videoGeneratorViewModel::shareResult,
+                        onMakeAgain = videoGeneratorViewModel::makeAgain,
+                        onChangeDurationAndRegenerate = videoGeneratorViewModel::changeDurationAndRegenerate
+                    )
+                }
+
                 StudioScreen.SETTINGS -> {
                     SettingsKeysScreen(
                         savedKeys = savedAiKeys,
                         geminiTestState = geminiTestState,
                         cloudflareTestState = cloudflareTestState,
                         groqTestState = groqTestState,
+                        agnesTestState = agnesTestState,
+                        clodTestState = clodTestState,
+                        magicHourTestState = magicHourTestState,
                         debugMode = debugMode,
                         attemptLogs = attemptLogs,
                         onToggleDebugMode = personalAiViewModel::setDebugMode,
@@ -374,7 +442,13 @@ fun SalmanStudioApp(
                         onSaveCloudflareKeys = personalAiViewModel::saveCloudflareKeys,
                         onTestCloudflare = personalAiViewModel::testCloudflareConnection,
                         onSaveGroqKey = personalAiViewModel::saveGroqKey,
-                        onTestGroq = personalAiViewModel::testGroqConnection
+                        onTestGroq = personalAiViewModel::testGroqConnection,
+                        onSaveAgnesKey = personalAiViewModel::saveAgnesKey,
+                        onTestAgnes = personalAiViewModel::testAgnesConnection,
+                        onSaveClodKey = personalAiViewModel::saveClodKey,
+                        onTestClod = personalAiViewModel::testClodConnection,
+                        onSaveMagicHourKey = personalAiViewModel::saveMagicHourKey,
+                        onTestMagicHour = personalAiViewModel::testMagicHourConnection
                     )
                 }
             }

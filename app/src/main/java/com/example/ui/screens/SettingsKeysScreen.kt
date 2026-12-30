@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.MovieCreation
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -94,6 +95,9 @@ fun SettingsKeysScreen(
     geminiTestState: ConnectionTestState,
     cloudflareTestState: ConnectionTestState,
     groqTestState: ConnectionTestState = ConnectionTestState.Idle,
+    agnesTestState: ConnectionTestState = ConnectionTestState.Idle,
+    clodTestState: ConnectionTestState = ConnectionTestState.Idle,
+    magicHourTestState: ConnectionTestState = ConnectionTestState.Idle,
     debugMode: Boolean = false,
     attemptLogs: List<AiAttemptLog> = emptyList(),
     onToggleDebugMode: (Boolean) -> Unit = {},
@@ -104,7 +108,13 @@ fun SettingsKeysScreen(
     onSaveCloudflareKeys: (String, String) -> Unit,
     onTestCloudflare: (String, String) -> Unit,
     onSaveGroqKey: (String) -> Unit = {},
-    onTestGroq: (String) -> Unit = {}
+    onTestGroq: (String) -> Unit = {},
+    onSaveAgnesKey: (String) -> Unit = {},
+    onTestAgnes: (String) -> Unit = {},
+    onSaveClodKey: (String) -> Unit = {},
+    onTestClod: (String) -> Unit = {},
+    onSaveMagicHourKey: (String) -> Unit = {},
+    onTestMagicHour: (String) -> Unit = {}
 ) {
     BackHandler { onBack() }
 
@@ -113,9 +123,15 @@ fun SettingsKeysScreen(
     var cfAccountDraft by remember { mutableStateOf(savedKeys.cloudflareAccountId) }
     var cfTokenDraft by remember { mutableStateOf(savedKeys.cloudflareApiToken) }
     var groqDraft by remember { mutableStateOf(savedKeys.groqApiKey) }
+    var agnesDraft by remember { mutableStateOf(savedKeys.agnesApiKey) }
+    var clodDraft by remember { mutableStateOf(savedKeys.clodApiKey) }
+    var magicHourDraft by remember { mutableStateOf(savedKeys.magicHourApiKey) }
     var showGeminiKey by remember { mutableStateOf(false) }
     var showCfToken by remember { mutableStateOf(false) }
     var showGroqKey by remember { mutableStateOf(false) }
+    var showAgnesKey by remember { mutableStateOf(false) }
+    var showClodKey by remember { mutableStateOf(false) }
+    var showMagicHourKey by remember { mutableStateOf(false) }
 
     LaunchedEffect(savedKeys.geminiApiKey) {
         if (geminiDraft.isEmpty() && savedKeys.geminiApiKey.isNotEmpty()) {
@@ -133,6 +149,21 @@ fun SettingsKeysScreen(
     LaunchedEffect(savedKeys.groqApiKey) {
         if (groqDraft.isEmpty() && savedKeys.groqApiKey.isNotEmpty()) {
             groqDraft = savedKeys.groqApiKey
+        }
+    }
+    LaunchedEffect(savedKeys.agnesApiKey) {
+        if (agnesDraft.isEmpty() && savedKeys.agnesApiKey.isNotEmpty()) {
+            agnesDraft = savedKeys.agnesApiKey
+        }
+    }
+    LaunchedEffect(savedKeys.clodApiKey) {
+        if (clodDraft.isEmpty() && savedKeys.clodApiKey.isNotEmpty()) {
+            clodDraft = savedKeys.clodApiKey
+        }
+    }
+    LaunchedEffect(savedKeys.magicHourApiKey) {
+        if (magicHourDraft.isEmpty() && savedKeys.magicHourApiKey.isNotEmpty()) {
+            magicHourDraft = savedKeys.magicHourApiKey
         }
     }
 
@@ -578,6 +609,55 @@ fun SettingsKeysScreen(
                 }
             }
 
+            // Section 4: Video Generator API Keys (Agnes, CLoD, Magic Hour)
+            item {
+                VideoKeyCard(
+                    title = "Agnes API Key",
+                    subtitle = "agnes-video-2.5-flash (AI Video Generator)",
+                    label = "Paste Agnes API Key",
+                    draft = agnesDraft,
+                    onDraftChange = { agnesDraft = it },
+                    visible = showAgnesKey,
+                    onToggleVisible = { showAgnesKey = !showAgnesKey },
+                    testState = agnesTestState,
+                    onSave = { onSaveAgnesKey(agnesDraft) },
+                    onTest = { onTestAgnes(agnesDraft) },
+                    tagPrefix = "agnes"
+                )
+            }
+
+            item {
+                VideoKeyCard(
+                    title = "CLōD API Key",
+                    subtitle = "Backup video generation provider",
+                    label = "Paste CLōD API Key",
+                    draft = clodDraft,
+                    onDraftChange = { clodDraft = it },
+                    visible = showClodKey,
+                    onToggleVisible = { showClodKey = !showClodKey },
+                    testState = clodTestState,
+                    onSave = { onSaveClodKey(clodDraft) },
+                    onTest = { onTestClod(clodDraft) },
+                    tagPrefix = "clod"
+                )
+            }
+
+            item {
+                VideoKeyCard(
+                    title = "Magic Hour API Key",
+                    subtitle = "Backup video generation provider",
+                    label = "Paste Magic Hour API Key",
+                    draft = magicHourDraft,
+                    onDraftChange = { magicHourDraft = it },
+                    visible = showMagicHourKey,
+                    onToggleVisible = { showMagicHourKey = !showMagicHourKey },
+                    testState = magicHourTestState,
+                    onSave = { onSaveMagicHourKey(magicHourDraft) },
+                    onTest = { onTestMagicHour(magicHourDraft) },
+                    tagPrefix = "magichour"
+                )
+            }
+
             // Debug Mode toggle (off by default)
             item {
                 Row(
@@ -833,5 +913,110 @@ private fun GuideLinkButton(
                 modifier = Modifier.size(18.dp)
             )
         }
+    }
+}
+
+@Composable
+private fun VideoKeyCard(
+    title: String,
+    subtitle: String,
+    label: String,
+    draft: String,
+    onDraftChange: (String) -> Unit,
+    visible: Boolean,
+    onToggleVisible: () -> Unit,
+    testState: ConnectionTestState,
+    onSave: () -> Unit,
+    onTest: () -> Unit,
+    tagPrefix: String
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(StudioPanel)
+            .border(1.dp, StudioBorder, RoundedCornerShape(18.dp))
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(StudioAccent.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Rounded.MovieCreation, contentDescription = null, tint = StudioAccent, modifier = Modifier.size(20.dp))
+            }
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    fontFamily = SpaceGroteskFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp,
+                    color = StudioTextPrimary
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = StudioTextSecondary
+                )
+            }
+        }
+
+        OutlinedTextField(
+            value = draft,
+            onValueChange = onDraftChange,
+            label = { Text(label) },
+            singleLine = true,
+            visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
+            trailingIcon = {
+                IconButton(onClick = onToggleVisible) {
+                    Icon(
+                        imageVector = if (visible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                        contentDescription = if (visible) "Hide key" else "Show key",
+                        tint = StudioTextSecondary
+                    )
+                }
+            },
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = StudioAccent,
+                unfocusedBorderColor = StudioBorder,
+                focusedTextColor = StudioTextPrimary,
+                unfocusedTextColor = StudioTextPrimary,
+                focusedLabelColor = StudioAccent,
+                unfocusedLabelColor = StudioTextMuted
+            ),
+            textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFontFamily),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("${tagPrefix}_key_input")
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            NeonActionButton(
+                text = "Save",
+                icon = Icons.Rounded.Save,
+                onClick = onSave,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("save_${tagPrefix}_key_button")
+            )
+            SecondaryActionButton(
+                text = "Test",
+                isLoading = testState is ConnectionTestState.Testing,
+                onClick = onTest,
+                modifier = Modifier
+                    .weight(1.2f)
+                    .testTag("test_${tagPrefix}_button")
+            )
+        }
+
+        ConnectionStatusBanner(state = testState)
     }
 }

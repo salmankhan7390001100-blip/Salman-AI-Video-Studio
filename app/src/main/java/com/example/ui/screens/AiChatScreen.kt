@@ -889,7 +889,7 @@ fun AiChatScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color(0xF5060913))
+                        .background(StudioBg)
                         .statusBarsPadding()
                         .navigationBarsPadding()
                 ) {
@@ -916,9 +916,10 @@ fun AiChatScreen(
                             .align(Alignment.TopEnd)
                             .padding(12.dp)
                             .clip(CircleShape)
-                            .background(Color(0x99111A2E))
+                            .background(StudioPanel)
+                            .border(1.dp, StudioBorder, CircleShape)
                     ) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Close video player", tint = Color.White)
+                        Icon(Icons.Rounded.Close, contentDescription = "Close video player", tint = StudioTextPrimary)
                     }
                 }
             }

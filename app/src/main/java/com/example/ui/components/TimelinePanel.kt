@@ -363,7 +363,7 @@ fun TimelinePanel(
                                     .height(trackHeight)
                                     .fillMaxWidth()
                                     .background(
-                                        if (track.order % 2 == 0) Color(0xFF070C18) else Color(0xFF090F1E)
+                                        if (track.order % 2 == 0) StudioBg else StudioPanel
                                     )
                                     .border(width = 0.5.dp, color = StudioBorder.copy(alpha = 0.6f))
                                     .pointerInput(secToPx, maxDurationSec) {
@@ -638,19 +638,19 @@ private fun TimelineClipBlock(
                             modifier = Modifier
                                 .width(0.5.dp)
                                 .fillMaxHeight()
-                                .background(Color(0x66060913))
+                                .background(Color(0x88FFFFFF))
                         )
                     }
                 }
             }
-            // Subtle top scrim so small clip name stays crisp over bright frames
+            // Subtle top scrim so small clip name stays crisp over thumbnails
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(17.dp)
                     .background(
                         Brush.verticalGradient(
-                            listOf(Color(0xCC060913), Color.Transparent)
+                            listOf(Color(0xE6FFFFFF), Color.Transparent)
                         )
                     )
             )
@@ -692,7 +692,7 @@ private fun TimelineClipBlock(
                 .align(Alignment.BottomEnd)
                 .padding(horizontal = 3.dp, vertical = 2.dp)
                 .clip(RoundedCornerShape(3.dp))
-                .background(if (isVisualClip && filmstripFrames.isNotEmpty()) Color(0xAA060913) else Color.Transparent)
+                .background(if (isVisualClip && filmstripFrames.isNotEmpty()) Color(0xE6FFFFFF) else Color.Transparent)
                 .padding(horizontal = 2.dp)
         ) {
             Text(

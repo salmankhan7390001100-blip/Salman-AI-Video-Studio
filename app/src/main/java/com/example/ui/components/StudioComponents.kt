@@ -135,10 +135,10 @@ fun StudioChip(
             .minimumInteractiveComponentSize()
             .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick),
-        color = if (selected) accent.copy(alpha = 0.2f) else StudioSurface,
+        color = if (selected) accent else StudioSurface,
         shape = RoundedCornerShape(10.dp),
         border = androidx.compose.foundation.BorderStroke(
-            width = 1.dp,
+            width = if (selected) 1.5.dp else 1.dp,
             color = if (selected) accent else StudioBorder
         )
     ) {
@@ -149,7 +149,8 @@ fun StudioChip(
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelLarge,
-                color = if (selected) accent else StudioTextPrimary,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                color = if (selected) Color.White else StudioTextPrimary,
                 maxLines = 1
             )
         }
