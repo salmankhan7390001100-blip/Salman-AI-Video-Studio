@@ -190,13 +190,13 @@ class VideoGeneratorViewModel(application: Application) : AndroidViewModel(appli
                         _errorMessage.value = null
                     }
                     is AiResult.Error -> {
-                        _errorMessage.value = SharedVideoService.URDU_ERROR_FAILED
+                        _errorMessage.value = res.message.ifBlank { SharedVideoService.URDU_ERROR_FAILED }
                     }
                 }
             } catch (ce: CancellationException) {
                 throw ce
-            } catch (_: Throwable) {
-                _errorMessage.value = SharedVideoService.URDU_ERROR_FAILED
+            } catch (t: Throwable) {
+                _errorMessage.value = t.message?.takeIf { it.isNotBlank() } ?: SharedVideoService.URDU_ERROR_FAILED
             } finally {
                 timerJob?.cancel()
                 timerJob = null

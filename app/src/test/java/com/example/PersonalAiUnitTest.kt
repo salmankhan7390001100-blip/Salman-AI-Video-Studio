@@ -44,10 +44,9 @@ class PersonalAiUnitTest {
     fun modelConstants_matchRequiredModels() {
         assertEquals(
             listOf(
+                "gemini-3.8-flash",
                 "gemini-2.5-flash-lite",
-                "gemini-2.0-flash-lite",
                 "gemini-2.5-flash",
-                "gemini-2.0-flash",
                 "gemini-flash-latest"
             ),
             PersonalAiClient.GEMINI_CHAT_MODELS
@@ -64,22 +63,20 @@ class PersonalAiUnitTest {
     @Test
     fun orderedModels_movesPreferredFirstWithoutDroppingFallbacks() {
         val defaults = listOf(
+            "gemini-3.8-flash",
             "gemini-2.5-flash-lite",
-            "gemini-2.0-flash-lite",
             "gemini-2.5-flash",
-            "gemini-2.0-flash",
             "gemini-flash-latest"
         )
         assertEquals(defaults, PersonalAiClient.orderedModels(defaults, null))
         assertEquals(
             listOf(
-                "gemini-2.0-flash-lite",
                 "gemini-2.5-flash-lite",
+                "gemini-3.8-flash",
                 "gemini-2.5-flash",
-                "gemini-2.0-flash",
                 "gemini-flash-latest"
             ),
-            PersonalAiClient.orderedModels(defaults, "gemini-2.0-flash-lite")
+            PersonalAiClient.orderedModels(defaults, "gemini-2.5-flash-lite")
         )
         assertEquals(defaults, PersonalAiClient.orderedModels(defaults, "unknown-model"))
     }

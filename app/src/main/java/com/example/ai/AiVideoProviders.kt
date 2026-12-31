@@ -39,12 +39,11 @@ enum class VideoAspectRatio(
     }
 }
 
-/** Internal provider IDs — NEVER display these on the Video Generator screen or file names. */
+/** Internal provider IDs — logged in Debug Mode / Logcat. */
 internal enum class VideoProviderId(val internalName: String, val modelLabel: String) {
     AGNES("Agnes", "agnes-video-2.5-flash"),
     CLOD("CLoD", "auto-video"),
-    MAGIC_HOUR("MagicHour", "ltx-2.5"),
-    FREE_SCENE("FreeScene", "scene-hd")
+    MAGIC_HOUR("MagicHour", "kling-3.0")
 }
 
 internal data class VideoProviderCapability(
@@ -80,8 +79,18 @@ internal object AiVideoProviders {
     const val CLOD_BASE = "https://api.clod.io/v1"
     const val MAGIC_HOUR_BASE = "https://api.magichour.ai/v1"
 
+    private val CLOD_PREFERRED_MODELS = listOf(
+        "clod/minimax-h3",
+        "minimax-h3",
+        "wan/3.0",
+        "clod/wan-3.0",
+        "veo-3.1",
+        "seedance-2.5",
+        "kling-4.0"
+    )
+
     val CAPABILITIES: Map<VideoProviderId, VideoProviderCapability> = mapOf(
-        // Agnes 2.5 Flash: 720p, 4-12s (if user picks 3s, request 4s then trim to EXACT 3.0s)
+        // Agnes 2.5 Flash: 720P, 4-12s (if user picks 3s, request 4s then trim to EXACT 3.0s)
         VideoProviderId.AGNES to VideoProviderCapability(
             minRequestSec = 4,
             maxRequestSec = 12,
@@ -105,17 +114,14 @@ internal object AiVideoProviders {
             supportsImageToVideo = true,
             supports1080p = true,
             supportedRatios = VideoAspectRatio.entries.toSet()
-        ),
-        VideoProviderId.FREE_SCENE to VideoProviderCapability(
-            minRequestSec = 3,
-            maxRequestSec = 10,
-            supportsTrimBelowMin = false,
-            supportsImageToVideo = true,
-            supports1080p = true,
-            supportedRatios = VideoAspectRatio.entries.toSet()
         )
     )
 
+    /**
+     * Agnes Video 2.5 Flash payload.
+     * Does NOT include forbidden "width", "height", or "reference_images" fields.
+     * Uses "size": "720P", "aspect_ratio", "mode", string "seconds", and "images" array for I2V.
+     */
     internal fun buildAgnesCreatePayload(
         prompt: String,
         requestSec: Int,
@@ -124,21 +130,24 @@ internal object AiVideoProviders {
     ): JSONObject = JSONObject().apply {
         put("model", AGNES_MODEL)
         put("prompt", prompt)
-        put("seconds", requestSec)
-        put("width", ratio.widthHd)
-        put("height", ratio.heightHd)
+        put("mode", if (!firstFrameDataUri.isNullOrBlank()) "image" else "text")
+        put("seconds", requestSec.toString())
+        put("size", "720P")
+        put("aspect_ratio", ratio.label)
         if (!firstFrameDataUri.isNullOrBlank()) {
-            put("first_frame_image", firstFrameDataUri)
-            put("reference_images", JSONArray().put(firstFrameDataUri))
+            put("images", JSONArray().put(firstFrameDataUri))
         }
     }
 
+    /**
+     * CLoD video payload using a validated video model ID discovered from the user's CLoD account.
+     */
     internal fun buildClodCreatePayload(
         prompt: String,
         requestSec: Int,
         ratio: VideoAspectRatio,
         firstFrameDataUri: String?,
-        modelId: String = "wan-2.1"
+        modelId: String
     ): JSONObject = JSONObject().apply {
         put("model", modelId)
         put("prompt", prompt)
@@ -150,24 +159,86 @@ internal object AiVideoProviders {
         }
     }
 
+    /**
+     * Picks an existing video model ID from GET /v1/models JSON returned by the user's CLoD account.
+     * Returns null if no supported video model exists (never falls back to shut-down "wan-2.1").
+     */
+    internal fun pickClodVideoModel(modelsJsonBody: String): String? {
+        val json = runCatching { JSONObject(modelsJsonBody) }.getOrNull() ?: return null
+        val data = json.optJSONArray("data") ?: return null
+        val availableIds = mutableListOf<String>()
+        for (i in 0 until data.length()) {
+            val obj = data.optJSONObject(i) ?: continue
+            val id = obj.optString("id").trim()
+            if (id.isNotEmpty()) {
+                availableIds.add(id)
+            }
+        }
+        if (availableIds.isEmpty()) return null
+
+        // 1. Prefer verified CLoD video model IDs in order
+        for (preferred in CLOD_PREFERRED_MODELS) {
+            availableIds.firstOrNull { it.equals(preferred, ignoreCase = true) }?.let { return it }
+        }
+        // 2. Otherwise pick any model whose id clearly indicates video generation
+        val videoKeywords = listOf("video", "minimax-h3", "wan-3", "wan/3", "veo-3", "seedance", "kling", "hailuo")
+        return availableIds.firstOrNull { id ->
+            val lower = id.lowercase()
+            !lower.contains("wan-2.1") && videoKeywords.any { lower.contains(it) }
+        }
+    }
+
+    /**
+     * Magic Hour payload.
+     * For image-to-video, [uploadedImageFilePath] MUST be a real asset file_path or public URL
+     * (never a data:image/...;base64 data URI, which Magic Hour rejects with HTTP 422).
+     */
     internal fun buildMagicHourCreatePayload(
         prompt: String,
         requestSec: Int,
         ratio: VideoAspectRatio,
-        firstFrameDataUri: String?,
+        uploadedImageFilePath: String?,
         resolution: String = "720p"
-    ): JSONObject = JSONObject().apply {
-        put("name", "Salman Studio Clip")
-        put("end_seconds", requestSec)
-        put("resolution", resolution)
-        put("style", JSONObject().put("prompt", prompt))
-        if (!firstFrameDataUri.isNullOrBlank()) {
-            put("model", "kling-3.0")
-            put("assets", JSONObject().put("image_file_path", firstFrameDataUri))
-        } else {
-            put("model", "ltx-2.5")
-            put("aspect_ratio", ratio.label)
+    ): JSONObject {
+        val isI2v = !uploadedImageFilePath.isNullOrBlank()
+        if (isI2v && uploadedImageFilePath!!.startsWith("data:", ignoreCase = true)) {
+            throw IllegalArgumentException("Magic Hour does not accept base64 data URIs for image_file_path")
         }
+        return JSONObject().apply {
+            put("name", "Salman Studio Clip")
+            put("end_seconds", requestSec)
+            put("resolution", resolution)
+            put("style", JSONObject().put("prompt", prompt))
+            if (isI2v) {
+                put("model", "kling-3.0")
+                put("assets", JSONObject().put("image_file_path", uploadedImageFilePath))
+            } else {
+                put("model", "ltx-2.5")
+                put("aspect_ratio", ratio.label)
+            }
+        }
+    }
+
+    internal fun buildMagicHourUploadUrlRequest(extension: String = "jpg"): JSONObject =
+        JSONObject().put(
+            "items",
+            JSONArray().put(
+                JSONObject()
+                    .put("type", "image")
+                    .put("extension", extension.lowercase().trimStart('.'))
+            )
+        )
+
+    internal fun parseMagicHourUploadUrlResponse(body: String): Pair<String, String>? {
+        val json = runCatching { JSONObject(body) }.getOrNull() ?: return null
+        val items = json.optJSONArray("items") ?: return null
+        if (items.length() == 0) return null
+        val first = items.optJSONObject(0) ?: return null
+        val uploadUrl = first.optString("upload_url").trim()
+        val filePath = first.optString("file_path").trim()
+        return if (uploadUrl.startsWith("http") && filePath.isNotEmpty()) {
+            uploadUrl to filePath
+        } else null
     }
 
     // --- Settings Test Connection methods (only called from Settings) ---
@@ -189,7 +260,16 @@ internal object AiVideoProviders {
             return@withContext TestConnectionResult(ProviderTestLabel.SERVER_BUSY, null, "No internet")
         }
         val res = httpGet("$CLOD_BASE/models", key)
-        classifyHttpTest(res.first, res.second)
+        if (res.first in 200..299) {
+            val videoModel = pickClodVideoModel(res.second)
+            if (videoModel != null) {
+                TestConnectionResult(ProviderTestLabel.WORKING, res.first, "Video model: $videoModel")
+            } else {
+                TestConnectionResult(ProviderTestLabel.SERVER_BUSY, res.first, "No video model found on CLoD account")
+            }
+        } else {
+            classifyHttpTest(res.first, res.second)
+        }
     }
 
     suspend fun testMagicHour(context: Context, apiKey: String): TestConnectionResult = withContext(Dispatchers.IO) {
@@ -206,7 +286,6 @@ internal object AiVideoProviders {
         statusCode in 200..299 -> TestConnectionResult(ProviderTestLabel.WORKING, statusCode)
         statusCode == 401 || statusCode == 403 -> TestConnectionResult(ProviderTestLabel.KEY_WRONG, statusCode, body.take(180))
         statusCode == 400 || statusCode == 404 || statusCode == 422 ->
-            // Endpoint exists & key was accepted (not 401/403)
             TestConnectionResult(ProviderTestLabel.WORKING, statusCode, body.take(120))
         else -> TestConnectionResult(ProviderTestLabel.SERVER_BUSY, statusCode, body.take(180))
     }
@@ -228,15 +307,28 @@ internal object AiVideoProviders {
         val code = createRes.first
         val body = createRes.second
         if (code !in 200..299) {
-            val err = AiResult.Error(body.take(200), statusCode = code, rawErrorBody = body.take(200), providerName = "Agnes", modelName = AGNES_MODEL)
-            onAttempt(AiAttemptLog("VIDEO_GEN", "Agnes", AGNES_MODEL, code?.toString() ?: "ERR", body.take(200)))
-            return@withContext err
+            val snippet = body.take(300)
+            onAttempt(AiAttemptLog("VIDEO_GEN", "Agnes", AGNES_MODEL, code?.toString() ?: "ERR", snippet))
+            return@withContext AiResult.Error(
+                message = "Agnes ($AGNES_MODEL) HTTP ${code ?: "ERR"}: $snippet",
+                statusCode = code,
+                rawErrorBody = snippet,
+                providerName = "Agnes",
+                modelName = AGNES_MODEL
+            )
         }
         val json = runCatching { JSONObject(body) }.getOrNull()
         val videoId = json?.optString("id").orEmpty().ifBlank { json?.optString("video_id").orEmpty() }
         if (videoId.isBlank()) {
-            onAttempt(AiAttemptLog("VIDEO_GEN", "Agnes", AGNES_MODEL, "NO_ID", body.take(200)))
-            return@withContext AiResult.Error("Missing task id", statusCode = code, rawErrorBody = body.take(200), providerName = "Agnes", modelName = AGNES_MODEL)
+            val snippet = body.take(300)
+            onAttempt(AiAttemptLog("VIDEO_GEN", "Agnes", AGNES_MODEL, "NO_ID", snippet))
+            return@withContext AiResult.Error(
+                message = "Agnes ($AGNES_MODEL) missing task id: $snippet",
+                statusCode = code,
+                rawErrorBody = snippet,
+                providerName = "Agnes",
+                modelName = AGNES_MODEL
+            )
         }
         val deadline = System.currentTimeMillis() + PROVIDER_TIMEOUT_MS
         while (System.currentTimeMillis() < deadline) {
@@ -254,16 +346,26 @@ internal object AiVideoProviders {
                     onAttempt(AiAttemptLog("VIDEO_GEN", "Agnes", AGNES_MODEL, "200", extraInfo = "sec=$requestSec"))
                     return@withContext AiResult.Success(outputFile)
                 }
-                onAttempt(AiAttemptLog("VIDEO_GEN", "Agnes", AGNES_MODEL, "DL_ERR", "Download failed"))
-                return@withContext AiResult.Error("Download failed", providerName = "Agnes", modelName = AGNES_MODEL)
+                onAttempt(AiAttemptLog("VIDEO_GEN", "Agnes", AGNES_MODEL, "DL_ERR", "Download failed from $urlToDownload"))
+                return@withContext AiResult.Error(
+                    message = "Agnes ($AGNES_MODEL) video download failed",
+                    providerName = "Agnes",
+                    modelName = AGNES_MODEL
+                )
             }
             if (status == "failed" || status == "error" || status == "cancelled") {
-                onAttempt(AiAttemptLog("VIDEO_GEN", "Agnes", AGNES_MODEL, "FAIL", pollBody.take(200)))
-                return@withContext AiResult.Error(pollBody.take(200), providerName = "Agnes", modelName = AGNES_MODEL)
+                val snippet = pollBody.take(300)
+                onAttempt(AiAttemptLog("VIDEO_GEN", "Agnes", AGNES_MODEL, "FAIL", snippet))
+                return@withContext AiResult.Error(
+                    message = "Agnes ($AGNES_MODEL) failed: $snippet",
+                    rawErrorBody = snippet,
+                    providerName = "Agnes",
+                    modelName = AGNES_MODEL
+                )
             }
         }
         onAttempt(AiAttemptLog("VIDEO_GEN", "Agnes", AGNES_MODEL, "TIMEOUT", "3m timeout"))
-        AiResult.Error("Timeout", providerName = "Agnes", modelName = AGNES_MODEL)
+        AiResult.Error("Agnes ($AGNES_MODEL) timed out after 3 minutes", providerName = "Agnes", modelName = AGNES_MODEL)
     }
 
     suspend fun generateWithClod(
@@ -275,20 +377,59 @@ internal object AiVideoProviders {
         outputFile: File,
         onAttempt: (AiAttemptLog) -> Unit
     ): AiResult<File> = withContext(Dispatchers.IO) {
+        // Discover an actually available video model on the user's CLoD account first
+        val modelsRes = httpGet("$CLOD_BASE/models", apiKey)
+        if (modelsRes.first !in 200..299) {
+            val snippet = modelsRes.second.take(300)
+            onAttempt(AiAttemptLog("VIDEO_GEN", "CLoD", "models-lookup", modelsRes.first?.toString() ?: "ERR", snippet))
+            return@withContext AiResult.Error(
+                message = "CLoD models lookup HTTP ${modelsRes.first ?: "ERR"}: $snippet",
+                statusCode = modelsRes.first,
+                rawErrorBody = snippet,
+                providerName = "CLoD",
+                modelName = "models-lookup"
+            )
+        }
+        val selectedModel = pickClodVideoModel(modelsRes.second)
+        if (selectedModel.isNullOrBlank()) {
+            val msg = "No supported video model found on your CLoD account"
+            onAttempt(AiAttemptLog("VIDEO_GEN", "CLoD", "none", "NO_MODEL", msg))
+            return@withContext AiResult.Error(
+                message = "CLoD: $msg",
+                rawErrorBody = msg,
+                providerName = "CLoD",
+                modelName = "none"
+            )
+        }
+
         val dataUri = firstFrameBytes?.takeIf { it.isNotEmpty() }?.let { encodeImageDataUri(it) }
-        val payload = buildClodCreatePayload(prompt, requestSec, ratio, dataUri)
+        val payload = buildClodCreatePayload(prompt, requestSec, ratio, dataUri, selectedModel)
         val createRes = httpPostJsonWithNetworkRetry("$CLOD_BASE/videos", apiKey, payload)
         val code = createRes.first
         val body = createRes.second
         if (code !in 200..299) {
-            onAttempt(AiAttemptLog("VIDEO_GEN", "CLoD", "auto-video", code?.toString() ?: "ERR", body.take(200)))
-            return@withContext AiResult.Error(body.take(200), statusCode = code, rawErrorBody = body.take(200), providerName = "CLoD", modelName = "auto-video")
+            val snippet = body.take(300)
+            onAttempt(AiAttemptLog("VIDEO_GEN", "CLoD", selectedModel, code?.toString() ?: "ERR", snippet))
+            return@withContext AiResult.Error(
+                message = "CLoD ($selectedModel) HTTP ${code ?: "ERR"}: $snippet",
+                statusCode = code,
+                rawErrorBody = snippet,
+                providerName = "CLoD",
+                modelName = selectedModel
+            )
         }
         val json = runCatching { JSONObject(body) }.getOrNull()
         val jobId = json?.optString("id").orEmpty()
         if (jobId.isBlank()) {
-            onAttempt(AiAttemptLog("VIDEO_GEN", "CLoD", "auto-video", "NO_ID", body.take(200)))
-            return@withContext AiResult.Error("Missing job id", statusCode = code, rawErrorBody = body.take(200), providerName = "CLoD", modelName = "auto-video")
+            val snippet = body.take(300)
+            onAttempt(AiAttemptLog("VIDEO_GEN", "CLoD", selectedModel, "NO_ID", snippet))
+            return@withContext AiResult.Error(
+                message = "CLoD ($selectedModel) missing job id: $snippet",
+                statusCode = code,
+                rawErrorBody = snippet,
+                providerName = "CLoD",
+                modelName = selectedModel
+            )
         }
         val deadline = System.currentTimeMillis() + PROVIDER_TIMEOUT_MS
         while (System.currentTimeMillis() < deadline) {
@@ -296,23 +437,35 @@ internal object AiVideoProviders {
             val pollRes = httpGet("$CLOD_BASE/videos/$jobId", apiKey)
             val pollJson = runCatching { JSONObject(pollRes.second) }.getOrNull()
             val status = pollJson?.optString("status").orEmpty().lowercase()
-            if (status == "completed") {
-                val dlUrl = pollJson?.optString("download_url").orEmpty().ifBlank { "$CLOD_BASE/videos/$jobId/content" }
+            if (status == "completed" || status == "succeeded") {
+                val dlUrl = pollJson?.optString("download_url").orEmpty()
+                    .ifBlank { extractVideoUrl(pollJson) }
+                    .ifBlank { "$CLOD_BASE/videos/$jobId/content" }
                 val auth = if (dlUrl.endsWith("/content")) apiKey else null
                 if (downloadFile(dlUrl, auth, outputFile)) {
-                    onAttempt(AiAttemptLog("VIDEO_GEN", "CLoD", "auto-video", "200", extraInfo = "sec=$requestSec"))
+                    onAttempt(AiAttemptLog("VIDEO_GEN", "CLoD", selectedModel, "200", extraInfo = "sec=$requestSec"))
                     return@withContext AiResult.Success(outputFile)
                 }
-                onAttempt(AiAttemptLog("VIDEO_GEN", "CLoD", "auto-video", "DL_ERR", "Download failed"))
-                return@withContext AiResult.Error("Download failed", providerName = "CLoD", modelName = "auto-video")
+                onAttempt(AiAttemptLog("VIDEO_GEN", "CLoD", selectedModel, "DL_ERR", "Download failed"))
+                return@withContext AiResult.Error(
+                    message = "CLoD ($selectedModel) video download failed",
+                    providerName = "CLoD",
+                    modelName = selectedModel
+                )
             }
-            if (status == "failed" || status == "cancelled") {
-                onAttempt(AiAttemptLog("VIDEO_GEN", "CLoD", "auto-video", "FAIL", pollRes.second.take(200)))
-                return@withContext AiResult.Error(pollRes.second.take(200), providerName = "CLoD", modelName = "auto-video")
+            if (status == "failed" || status == "cancelled" || status == "error") {
+                val snippet = pollRes.second.take(300)
+                onAttempt(AiAttemptLog("VIDEO_GEN", "CLoD", selectedModel, "FAIL", snippet))
+                return@withContext AiResult.Error(
+                    message = "CLoD ($selectedModel) failed: $snippet",
+                    rawErrorBody = snippet,
+                    providerName = "CLoD",
+                    modelName = selectedModel
+                )
             }
         }
-        onAttempt(AiAttemptLog("VIDEO_GEN", "CLoD", "auto-video", "TIMEOUT", "3m timeout"))
-        AiResult.Error("Timeout", providerName = "CLoD", modelName = "auto-video")
+        onAttempt(AiAttemptLog("VIDEO_GEN", "CLoD", selectedModel, "TIMEOUT", "3m timeout"))
+        AiResult.Error("CLoD ($selectedModel) timed out after 3 minutes", providerName = "CLoD", modelName = selectedModel)
     }
 
     suspend fun generateWithMagicHour(
@@ -324,22 +477,82 @@ internal object AiVideoProviders {
         outputFile: File,
         onAttempt: (AiAttemptLog) -> Unit
     ): AiResult<File> = withContext(Dispatchers.IO) {
-        val dataUri = firstFrameBytes?.takeIf { it.isNotEmpty() }?.let { encodeImageDataUri(it) }
-        val isI2v = !dataUri.isNullOrBlank()
+        val isI2v = firstFrameBytes != null && firstFrameBytes.isNotEmpty()
+        val modelName = if (isI2v) "kling-3.0" else "ltx-2.5"
+
+        // Step 1 & 2 for Image-to-Video: upload raw JPEG via /v1/files/upload-urls to get real file_path
+        // (NEVER pass base64 data URIs to Magic Hour — it rejects them with HTTP 422).
+        var uploadedFilePath: String? = null
+        if (isI2v) {
+            val resizedJpeg = CloudflareAiClient.resizeImageToMaxSide(firstFrameBytes!!, maxSide = 1024, quality = 85)
+            val uploadReqPayload = buildMagicHourUploadUrlRequest("jpg")
+            val uploadUrlRes = httpPostJsonWithNetworkRetry("$MAGIC_HOUR_BASE/files/upload-urls", apiKey, uploadReqPayload)
+            if (uploadUrlRes.first !in 200..299) {
+                val snippet = uploadUrlRes.second.take(300)
+                onAttempt(AiAttemptLog("VIDEO_GEN", "MagicHour", "$modelName-upload", uploadUrlRes.first?.toString() ?: "ERR", snippet))
+                return@withContext AiResult.Error(
+                    message = "MagicHour ($modelName) upload-url HTTP ${uploadUrlRes.first ?: "ERR"}: $snippet",
+                    statusCode = uploadUrlRes.first,
+                    rawErrorBody = snippet,
+                    providerName = "MagicHour",
+                    modelName = modelName
+                )
+            }
+            val parsedUpload = parseMagicHourUploadUrlResponse(uploadUrlRes.second)
+            if (parsedUpload == null) {
+                val snippet = uploadUrlRes.second.take(300)
+                onAttempt(AiAttemptLog("VIDEO_GEN", "MagicHour", "$modelName-upload", "BAD_RESP", snippet))
+                return@withContext AiResult.Error(
+                    message = "MagicHour ($modelName) invalid upload-url response: $snippet",
+                    rawErrorBody = snippet,
+                    providerName = "MagicHour",
+                    modelName = modelName
+                )
+            }
+            val (presignedPutUrl, filePath) = parsedUpload
+            val putRes = httpPutBinary(presignedPutUrl, resizedJpeg, "image/jpeg")
+            if (putRes.first !in 200..299) {
+                val snippet = putRes.second.take(300)
+                onAttempt(AiAttemptLog("VIDEO_GEN", "MagicHour", "$modelName-put", putRes.first?.toString() ?: "ERR", snippet))
+                return@withContext AiResult.Error(
+                    message = "MagicHour ($modelName) image upload PUT HTTP ${putRes.first ?: "ERR"}: $snippet",
+                    statusCode = putRes.first,
+                    rawErrorBody = snippet,
+                    providerName = "MagicHour",
+                    modelName = modelName
+                )
+            }
+            uploadedFilePath = filePath
+        }
+
         val endpoint = if (isI2v) "$MAGIC_HOUR_BASE/image-to-video" else "$MAGIC_HOUR_BASE/text-to-video"
-        val payload = buildMagicHourCreatePayload(prompt, requestSec, ratio, dataUri, "720p")
+        val payload = buildMagicHourCreatePayload(prompt, requestSec, ratio, uploadedFilePath, "720p")
         val createRes = httpPostJsonWithNetworkRetry(endpoint, apiKey, payload)
         val code = createRes.first
         val body = createRes.second
         if (code !in 200..299) {
-            onAttempt(AiAttemptLog("VIDEO_GEN", "MagicHour", if (isI2v) "kling-3.0" else "ltx-2.5", code?.toString() ?: "ERR", body.take(200)))
-            return@withContext AiResult.Error(body.take(200), statusCode = code, rawErrorBody = body.take(200), providerName = "MagicHour")
+            val snippet = body.take(300)
+            onAttempt(AiAttemptLog("VIDEO_GEN", "MagicHour", modelName, code?.toString() ?: "ERR", snippet))
+            return@withContext AiResult.Error(
+                message = "MagicHour ($modelName) HTTP ${code ?: "ERR"}: $snippet",
+                statusCode = code,
+                rawErrorBody = snippet,
+                providerName = "MagicHour",
+                modelName = modelName
+            )
         }
         val json = runCatching { JSONObject(body) }.getOrNull()
         val projectId = json?.optString("id").orEmpty()
         if (projectId.isBlank()) {
-            onAttempt(AiAttemptLog("VIDEO_GEN", "MagicHour", "v1", "NO_ID", body.take(200)))
-            return@withContext AiResult.Error("Missing project id", statusCode = code, rawErrorBody = body.take(200), providerName = "MagicHour")
+            val snippet = body.take(300)
+            onAttempt(AiAttemptLog("VIDEO_GEN", "MagicHour", modelName, "NO_ID", snippet))
+            return@withContext AiResult.Error(
+                message = "MagicHour ($modelName) missing project id: $snippet",
+                statusCode = code,
+                rawErrorBody = snippet,
+                providerName = "MagicHour",
+                modelName = modelName
+            )
         }
         val deadline = System.currentTimeMillis() + PROVIDER_TIMEOUT_MS
         while (System.currentTimeMillis() < deadline) {
@@ -350,19 +563,29 @@ internal object AiVideoProviders {
             if (status == "complete" || status == "completed") {
                 val dlUrl = extractMagicHourDownloadUrl(pollJson)
                 if (dlUrl.isNotBlank() && downloadFile(dlUrl, null, outputFile)) {
-                    onAttempt(AiAttemptLog("VIDEO_GEN", "MagicHour", if (isI2v) "kling-3.0" else "ltx-2.5", "200", extraInfo = "sec=$requestSec"))
+                    onAttempt(AiAttemptLog("VIDEO_GEN", "MagicHour", modelName, "200", extraInfo = "sec=$requestSec"))
                     return@withContext AiResult.Success(outputFile)
                 }
-                onAttempt(AiAttemptLog("VIDEO_GEN", "MagicHour", "v1", "DL_ERR", "Download failed"))
-                return@withContext AiResult.Error("Download failed", providerName = "MagicHour")
+                onAttempt(AiAttemptLog("VIDEO_GEN", "MagicHour", modelName, "DL_ERR", "Download failed"))
+                return@withContext AiResult.Error(
+                    message = "MagicHour ($modelName) video download failed",
+                    providerName = "MagicHour",
+                    modelName = modelName
+                )
             }
             if (status == "error" || status == "failed" || status == "canceled") {
-                onAttempt(AiAttemptLog("VIDEO_GEN", "MagicHour", "v1", "FAIL", pollRes.second.take(200)))
-                return@withContext AiResult.Error(pollRes.second.take(200), providerName = "MagicHour")
+                val snippet = pollRes.second.take(300)
+                onAttempt(AiAttemptLog("VIDEO_GEN", "MagicHour", modelName, "FAIL", snippet))
+                return@withContext AiResult.Error(
+                    message = "MagicHour ($modelName) failed: $snippet",
+                    rawErrorBody = snippet,
+                    providerName = "MagicHour",
+                    modelName = modelName
+                )
             }
         }
-        onAttempt(AiAttemptLog("VIDEO_GEN", "MagicHour", "v1", "TIMEOUT", "3m timeout"))
-        AiResult.Error("Timeout", providerName = "MagicHour")
+        onAttempt(AiAttemptLog("VIDEO_GEN", "MagicHour", modelName, "TIMEOUT", "3m timeout"))
+        AiResult.Error("MagicHour ($modelName) timed out after 3 minutes", providerName = "MagicHour", modelName = modelName)
     }
 
     private fun extractVideoUrl(json: JSONObject?): String {
@@ -428,6 +651,35 @@ internal object AiVideoProviders {
             }
             conn.outputStream.use { out ->
                 out.write(payload.toString().toByteArray(Charsets.UTF_8))
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            code to body
+        } catch (e: SocketTimeoutException) {
+            null to "timeout: ${e.message}"
+        } catch (e: IOException) {
+            null to "network: ${e.message}"
+        } catch (t: Throwable) {
+            null to (t.message ?: "error")
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun httpPutBinary(url: String, bytes: ByteArray, contentType: String): Pair<Int?, String> {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                requestMethod = "PUT"
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = 60_000
+                doOutput = true
+                setFixedLengthStreamingMode(bytes.size)
+                setRequestProperty("Content-Type", contentType)
+            }
+            conn.outputStream.use { out ->
+                out.write(bytes)
             }
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream

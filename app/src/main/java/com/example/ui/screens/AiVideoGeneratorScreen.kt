@@ -751,9 +751,13 @@ fun AiVideoGeneratorScreen(
                                     tint = StudioError,
                                     modifier = Modifier.size(20.dp)
                                 )
-                                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                                val displayError = errorMessage.ifBlank { SharedVideoService.URDU_ERROR_FAILED }
+                                val isRtlError = containsUrduOrArabic(displayError)
+                                CompositionLocalProvider(
+                                    LocalLayoutDirection provides if (isRtlError) LayoutDirection.Rtl else LayoutDirection.Ltr
+                                ) {
                                     Text(
-                                        text = SharedVideoService.URDU_ERROR_FAILED,
+                                        text = displayError,
                                         style = MaterialTheme.typography.titleSmall,
                                         color = StudioTextPrimary,
                                         fontWeight = FontWeight.SemiBold

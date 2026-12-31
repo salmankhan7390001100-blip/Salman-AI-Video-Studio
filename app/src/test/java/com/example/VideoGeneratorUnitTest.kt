@@ -39,8 +39,7 @@ class VideoGeneratorUnitTest {
             listOf(
                 VideoProviderId.AGNES,
                 VideoProviderId.CLOD,
-                VideoProviderId.MAGIC_HOUR,
-                VideoProviderId.FREE_SCENE
+                VideoProviderId.MAGIC_HOUR
             ),
             SharedVideoService.providerOrder()
         )
@@ -108,23 +107,66 @@ class VideoGeneratorUnitTest {
     fun providerPayloadsMatchSpecifications() {
         val agnes = AiVideoProviders.buildAgnesCreatePayload("Walking", 5, VideoAspectRatio.PORTRAIT_9_16, "data:image/jpeg;base64,abc")
         assertEquals("agnes-video-2.5-flash", agnes.getString("model"))
-        assertEquals(5, agnes.getInt("seconds"))
-        assertEquals(720, agnes.getInt("width"))
-        assertEquals(1280, agnes.getInt("height"))
-        assertEquals("data:image/jpeg;base64,abc", agnes.getString("first_frame_image"))
+        assertEquals("5", agnes.getString("seconds"))
+        assertEquals("720P", agnes.getString("size"))
+        assertEquals("9:16", agnes.getString("aspect_ratio"))
+        assertEquals("image", agnes.getString("mode"))
+        assertEquals("data:image/jpeg;base64,abc", agnes.getJSONArray("images").getString(0))
+        assertFalse(agnes.has("width"))
+        assertFalse(agnes.has("height"))
+        assertFalse(agnes.has("reference_images"))
 
-        val clod = AiVideoProviders.buildClodCreatePayload("Walking", 6, VideoAspectRatio.LANDSCAPE_16_9, null)
+        val clod = AiVideoProviders.buildClodCreatePayload("Walking", 6, VideoAspectRatio.LANDSCAPE_16_9, null, "clod/minimax-h3")
+        assertEquals("clod/minimax-h3", clod.getString("model"))
         assertEquals(6, clod.getInt("duration"))
         assertEquals("16:9", clod.getString("aspect_ratio"))
         assertEquals("720p", clod.getString("resolution"))
 
-        val mhI2v = AiVideoProviders.buildMagicHourCreatePayload("Walking", 8, VideoAspectRatio.SQUARE_1_1, "data:image/jpeg;base64,xyz")
+        val mhI2v = AiVideoProviders.buildMagicHourCreatePayload("Walking", 8, VideoAspectRatio.SQUARE_1_1, "api-assets/123/input.jpg")
+        assertEquals("kling-3.0", mhI2v.getString("model"))
         assertEquals(8, mhI2v.getInt("end_seconds"))
-        assertEquals("data:image/jpeg;base64,xyz", mhI2v.getJSONObject("assets").getString("image_file_path"))
+        assertEquals("api-assets/123/input.jpg", mhI2v.getJSONObject("assets").getString("image_file_path"))
 
         val mhT2v = AiVideoProviders.buildMagicHourCreatePayload("Walking", 4, VideoAspectRatio.PORTRAIT_4_5, null)
+        assertEquals("ltx-2.5", mhT2v.getString("model"))
         assertEquals("4:5", mhT2v.getString("aspect_ratio"))
         assertEquals(4, mhT2v.getInt("end_seconds"))
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun magicHourRejectsBase64DataUri() {
+        AiVideoProviders.buildMagicHourCreatePayload(
+            prompt = "Walking",
+            requestSec = 5,
+            ratio = VideoAspectRatio.PORTRAIT_9_16,
+            uploadedImageFilePath = "data:image/jpeg;base64,xyz"
+        )
+    }
+
+    @Test
+    fun magicHourUploadUrlRequestAndResponseParseCorrectly() {
+        val req = AiVideoProviders.buildMagicHourUploadUrlRequest("jpg")
+        val item = req.getJSONArray("items").getJSONObject(0)
+        assertEquals("image", item.getString("type"))
+        assertEquals("jpg", item.getString("extension"))
+
+        val parsed = AiVideoProviders.parseMagicHourUploadUrlResponse(
+            """{"items":[{"upload_url":"https://storage.example.com/put?sig=1","file_path":"api-assets/abc/img.jpg"}]}"""
+        )
+        assertEquals("https://storage.example.com/put?sig=1" to "api-assets/abc/img.jpg", parsed)
+        assertEquals(null, AiVideoProviders.parseMagicHourUploadUrlResponse("""{"items":[]}"""))
+    }
+
+    @Test
+    fun clodVideoModelPickerSelectsRealVideoModelAndIgnoresWan21() {
+        val withPreferred = """{"data":[{"id":"gpt-4o"},{"id":"wan-2.1"},{"id":"clod/minimax-h3"}]}"""
+        assertEquals("clod/minimax-h3", AiVideoProviders.pickClodVideoModel(withPreferred))
+
+        val onlyWan21AndChat = """{"data":[{"id":"gpt-4o"},{"id":"wan-2.1"}]}"""
+        assertEquals(null, AiVideoProviders.pickClodVideoModel(onlyWan21AndChat))
+
+        val genericVideo = """{"data":[{"id":"acme/text-chat"},{"id":"acme/new-video-v2"}]}"""
+        assertEquals("acme/new-video-v2", AiVideoProviders.pickClodVideoModel(genericVideo))
     }
 
     @Test

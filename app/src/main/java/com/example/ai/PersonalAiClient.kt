@@ -83,10 +83,9 @@ enum class AiImageStyle(
 object PersonalAiClient {
 
     val GEMINI_CHAT_MODELS = listOf(
+        "gemini-3.8-flash",
         "gemini-2.5-flash-lite",
-        "gemini-2.0-flash-lite",
         "gemini-2.5-flash",
-        "gemini-2.0-flash",
         "gemini-flash-latest"
     )
     val GEMINI_IMAGE_EDIT_MODELS = listOf(
