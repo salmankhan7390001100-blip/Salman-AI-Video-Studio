@@ -74,6 +74,9 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
     private val _agnesTestState = MutableStateFlow<ConnectionTestState>(ConnectionTestState.Idle)
     val agnesTestState: StateFlow<ConnectionTestState> = _agnesTestState.asStateFlow()
 
+    private val _bigModelTestState = MutableStateFlow<ConnectionTestState>(ConnectionTestState.Idle)
+    val bigModelTestState: StateFlow<ConnectionTestState> = _bigModelTestState.asStateFlow()
+
     private val _clodTestState = MutableStateFlow<ConnectionTestState>(ConnectionTestState.Idle)
     val clodTestState: StateFlow<ConnectionTestState> = _clodTestState.asStateFlow()
 
@@ -348,6 +351,30 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
             _agnesTestState.value = ConnectionTestState.Testing
             val res = AiVideoProviders.testAgnes(getApplication(), keyToUse)
             _agnesTestState.value = mapTestResult(res)
+        }
+    }
+
+    fun saveBigModelKey(apiKey: String) {
+        val trimmed = apiKey.trim()
+        val ok = keyStore.saveBigModelKey(trimmed)
+        if (ok) {
+            _keys.value = _keys.value.copy(bigModelApiKey = trimmed)
+            _bigModelTestState.value = ConnectionTestState.Idle
+            _settingsNotice.value = if (trimmed.isEmpty()) "Key removed" else "Key saved on this phone"
+        } else {
+            _settingsNotice.value = "Could not save key safely on this device"
+        }
+    }
+
+    fun testBigModelConnection(draftKey: String) {
+        val keyToUse = draftKey.trim().ifEmpty { _keys.value.bigModelApiKey }
+        if (keyToUse.isNotEmpty() && keyToUse != _keys.value.bigModelApiKey) {
+            saveBigModelKey(keyToUse)
+        }
+        viewModelScope.launch {
+            _bigModelTestState.value = ConnectionTestState.Testing
+            val res = AiVideoProviders.testBigModel(getApplication(), keyToUse)
+            _bigModelTestState.value = mapTestResult(res)
         }
     }
 

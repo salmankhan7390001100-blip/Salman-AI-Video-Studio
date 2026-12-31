@@ -16,25 +16,28 @@ data class GeneratedVideoResult(
     val width: Int,
     val height: Int,
     val originalPrompt: String,
-    val mode: VideoGenerationMode
+    val mode: VideoGenerationMode,
+    val providerName: String = "",
+    val modelName: String = ""
 )
 
 /**
- * Hidden multi-provider video generation router:
- * - Order: Agnes (agnes-video-2.5-flash) -> CLoD (account video model) -> Magic Hour (kling-3.0 / ltx-2.5).
- * - One provider completes one full video (never mixes providers inside one video).
- * - Capability check skips providers that cannot serve the picked duration or ratio.
- * - Rejects any output shorter than picked duration; trims longer output to exact picked seconds.
- * - Applies Face Lock instructions on every Image-to-Video request.
- * - Converts skit/story prompts internally while preserving character consistency across the same script.
- * - If all real video providers fail, returns the real error details instead of a static image fallback.
- * - Logs provider, model, HTTP status, and error body for every attempt in Debug Mode history.
+ * Multi-provider real AI video generation router.
+ * - Exact provider order: Agnes -> BigModel -> CLoD (free only) -> Magic Hour (free tier only).
+ * - If a provider succeeds, stops immediately and reports which provider made the video.
+ * - Never silently returns a static-image FreeScene video.
+ * - If all fail, returns the real errors from each attempted provider.
+ * - Expands short prompts internally with realistic motion/identity instructions without editing the UI prompt box.
+ * - Logs provider, model, mode, sanitized JSON body ([image] placeholders, never API keys), HTTP status, and full error body.
  */
 object SharedVideoService {
 
     private const val TAG = "SharedVideoService"
     const val URDU_STATUS_GENERATING = "ویڈیو بن رہی ہے، تھوڑا انتظار کریں"
     const val URDU_ERROR_FAILED = "ویڈیو نہیں بن سکی، دوبارہ کوشش کریں"
+
+    const val SHORT_PROMPT_EXPANSION =
+        "natural realistic motion, blinking, slight head and hand movement, smooth camera movement, keep the exact same face, hair, clothes and background, photorealistic, sharp details"
 
     const val FACE_LOCK_INSTRUCTION =
         "Keep the exact same person, same face identity, same age, same skin color, same hair, and same clothes unless clothing change is explicitly asked. " +
@@ -58,21 +61,39 @@ object SharedVideoService {
 
     internal fun providerOrder(): List<VideoProviderId> = listOf(
         VideoProviderId.AGNES,
+        VideoProviderId.BIGMODEL,
         VideoProviderId.CLOD,
         VideoProviderId.MAGIC_HOUR
     )
+
+    internal fun isShortPrompt(prompt: String): Boolean {
+        val clean = prompt.trim()
+        if (clean.isEmpty()) return true
+        val words = clean.split(Regex("\\s+")).filter { it.isNotBlank() }
+        return words.size <= 14 || clean.length < 90
+    }
+
+    internal fun expandShortPromptIfNeeded(prompt: String): String {
+        val clean = prompt.trim()
+        if (clean.isEmpty()) return SHORT_PROMPT_EXPANSION
+        return if (isShortPrompt(clean)) {
+            "$clean, $SHORT_PROMPT_EXPANSION"
+        } else {
+            clean
+        }
+    }
 
     internal fun buildEffectiveVideoPrompt(
         basePrompt: String,
         isImageToVideo: Boolean,
         strongerFaceLock: Boolean = false
     ): String {
-        val clean = basePrompt.trim()
+        val expanded = expandShortPromptIfNeeded(basePrompt)
         return if (isImageToVideo) {
             val lock = if (strongerFaceLock) FACE_LOCK_STRONGER_INSTRUCTION else FACE_LOCK_INSTRUCTION
-            "$clean. $lock"
+            "$expanded. $lock"
         } else {
-            clean
+            expanded
         }
     }
 
@@ -134,7 +155,8 @@ object SharedVideoService {
         ratio: VideoAspectRatio,
         durationSec: Int,
         inputImageBytes: ByteArray? = null,
-        inputImageFile: File? = null
+        inputImageFile: File? = null,
+        onProgress: ((String) -> Unit)? = null
     ): AiResult<GeneratedVideoResult> = withContext(Dispatchers.IO) {
         val safeSec = durationSec.coerceIn(3, 10)
         val isI2v = mode == VideoGenerationMode.IMAGE_TO_VIDEO &&
@@ -143,14 +165,15 @@ object SharedVideoService {
         val effectiveImageBytes = inputImageBytes?.takeIf { it.isNotEmpty() }
             ?: inputImageFile?.takeIf { it.exists() }?.let { runCatching { it.readBytes() }.getOrNull() }
 
+        onProgress?.invoke(URDU_STATUS_GENERATING)
         val enhancedBase = enhancePromptForVideo(context, keys, userPrompt, isI2v)
         val outDir = File(context.filesDir, "generated_videos").apply { mkdirs() }
         val finalFileName = VideoTrimmer.buildOutputFileName(safeSec)
         val finalFile = File(outDir, finalFileName)
         var usedFaceLockRetry = false
 
-        val logHidden: (AiAttemptLog) -> Unit = { entry ->
-            Log.i(TAG, "[HIDDEN] ${entry.formatDebugLine()}")
+        val logDebug: (AiAttemptLog) -> Unit = { entry ->
+            Log.i(TAG, "[DEBUG] ${entry.formatDebugLine()}")
             SharedAiService.attemptHistory.add(entry)
             SharedAiService.onAttemptRecorded?.invoke(SharedAiService.attemptHistory.snapshot())
         }
@@ -161,18 +184,38 @@ object SharedVideoService {
         for (provider in providerOrder()) {
             val capability = AiVideoProviders.CAPABILITIES[provider] ?: continue
             if (!capability.canServe(safeSec, ratio, isI2v)) {
-                logHidden(AiAttemptLog("VIDEO_GEN", provider.internalName, provider.modelLabel, "SKIP", "capability mismatch sec=$safeSec ratio=${ratio.label}"))
-                failures.add("${provider.internalName} (${provider.modelLabel}): does not support ${safeSec}s ${ratio.label}")
+                val msg = "${provider.displayName} (${provider.modelLabel}): does not support ${safeSec}s ${ratio.label}"
+                logDebug(
+                    AiAttemptLog(
+                        task = "VIDEO_GEN",
+                        provider = provider.internalName,
+                        model = provider.modelLabel,
+                        status = "SKIP",
+                        errorSnippet = msg,
+                        mode = if (isI2v) "image-to-video" else "text-to-video"
+                    )
+                )
+                failures.add(msg)
                 continue
             }
 
-            // Skip providers with missing key or CLoD daily free limit hit
+            // Skip providers with missing key silently (or log CLoD daily limit)
             when (provider) {
                 VideoProviderId.AGNES -> if (!keys.hasAgnesKey) continue
+                VideoProviderId.BIGMODEL -> if (!keys.hasBigModelKey) continue
                 VideoProviderId.CLOD -> if (!keys.hasClodKey || !keyStore.canUseClodToday()) {
                     if (keys.hasClodKey) {
-                        val msg = "CLoD: daily limit reached"
-                        logHidden(AiAttemptLog("VIDEO_GEN", provider.internalName, provider.modelLabel, "LIMIT", msg))
+                        val msg = "CLoD: daily free limit reached"
+                        logDebug(
+                            AiAttemptLog(
+                                task = "VIDEO_GEN",
+                                provider = provider.internalName,
+                                model = provider.modelLabel,
+                                status = "LIMIT",
+                                errorSnippet = msg,
+                                mode = if (isI2v) "image-to-video" else "text-to-video"
+                            )
+                        )
                         failures.add(msg)
                     }
                     continue
@@ -198,7 +241,19 @@ object SharedVideoService {
                         ratio = ratio,
                         firstFrameBytes = effectiveImageBytes,
                         outputFile = tempRawFile,
-                        onAttempt = logHidden
+                        onProgress = onProgress,
+                        onAttempt = logDebug
+                    )
+                }
+                VideoProviderId.BIGMODEL -> {
+                    AiVideoProviders.generateWithBigModel(
+                        apiKey = keys.bigModelApiKey,
+                        prompt = promptForAttempt,
+                        ratio = ratio,
+                        firstFrameBytes = effectiveImageBytes,
+                        outputFile = tempRawFile,
+                        onProgress = onProgress,
+                        onAttempt = logDebug
                     )
                 }
                 VideoProviderId.CLOD -> {
@@ -209,7 +264,8 @@ object SharedVideoService {
                         ratio = ratio,
                         firstFrameBytes = effectiveImageBytes,
                         outputFile = tempRawFile,
-                        onAttempt = logHidden
+                        onProgress = onProgress,
+                        onAttempt = logDebug
                     )
                     if (res is AiResult.Success) {
                         keyStore.recordClodUse()
@@ -224,7 +280,8 @@ object SharedVideoService {
                         ratio = ratio,
                         firstFrameBytes = effectiveImageBytes,
                         outputFile = tempRawFile,
-                        onAttempt = logHidden
+                        onProgress = onProgress,
+                        onAttempt = logDebug
                     )
                 }
             }
@@ -232,12 +289,13 @@ object SharedVideoService {
             val resultFile: File? = when (providerResult) {
                 is AiResult.Success -> providerResult.data
                 is AiResult.Error -> {
-                    failures.add(providerResult.message.ifBlank { "${provider.internalName} failed" })
+                    failures.add(providerResult.message.ifBlank { "${provider.displayName} failed" })
                     null
                 }
             }
 
             if (resultFile != null && resultFile.exists() && resultFile.length() > 0L) {
+                onProgress?.invoke("Finalizing exact ${safeSec}.0s HD video...")
                 val exactFile = VideoTrimmer.ensureExactDuration(
                     context = context,
                     inputFile = resultFile,
@@ -258,12 +316,23 @@ object SharedVideoService {
                             width = dims.first,
                             height = dims.second,
                             originalPrompt = userPrompt.trim(),
-                            mode = mode
+                            mode = mode,
+                            providerName = provider.displayName,
+                            modelName = provider.modelLabel
                         )
                     )
                 } else {
-                    val durMsg = "${provider.internalName} (${provider.modelLabel}): could not trim to exact ${safeSec}s"
-                    logHidden(AiAttemptLog("VIDEO_GEN", provider.internalName, provider.modelLabel, "DUR_MISMATCH", durMsg))
+                    val durMsg = "${provider.displayName} (${provider.modelLabel}): could not trim to exact ${safeSec}s"
+                    logDebug(
+                        AiAttemptLog(
+                            task = "VIDEO_GEN",
+                            provider = provider.internalName,
+                            model = provider.modelLabel,
+                            status = "DUR_MISMATCH",
+                            errorSnippet = durMsg,
+                            mode = if (isI2v) "image-to-video" else "text-to-video"
+                        )
+                    )
                     failures.add(durMsg)
                     if (isI2v && !usedFaceLockRetry) usedFaceLockRetry = true
                 }
@@ -274,8 +343,8 @@ object SharedVideoService {
         }
 
         val combinedError = when {
-            failures.isNotEmpty() -> failures.joinToString("\n")
-            !attemptedAnyProvider -> "No video API key configured in Settings (Agnes, CLoD, or Magic Hour)."
+            failures.isNotEmpty() -> failures.joinToString("\n\n")
+            !attemptedAnyProvider -> "No video API key configured in Settings. Add Agnes, BigModel, CLoD, or Magic Hour API key."
             else -> URDU_ERROR_FAILED
         }
         AiResult.Error(message = combinedError, rawErrorBody = combinedError)

@@ -20,6 +20,7 @@ data class SavedAiKeys(
     val cloudflareApiToken: String = "",
     val groqApiKey: String = "",
     val agnesApiKey: String = "",
+    val bigModelApiKey: String = "",
     val clodApiKey: String = "",
     val magicHourApiKey: String = ""
 ) {
@@ -27,6 +28,7 @@ data class SavedAiKeys(
     val hasCloudflareKeys: Boolean get() = cloudflareAccountId.isNotBlank() && cloudflareApiToken.isNotBlank()
     val hasGroqKey: Boolean get() = groqApiKey.isNotBlank()
     val hasAgnesKey: Boolean get() = agnesApiKey.isNotBlank()
+    val hasBigModelKey: Boolean get() = bigModelApiKey.isNotBlank()
     val hasClodKey: Boolean get() = clodApiKey.isNotBlank()
     val hasMagicHourKey: Boolean get() = magicHourApiKey.isNotBlank()
 }
@@ -42,6 +44,7 @@ class AiKeyStore(context: Context) {
         cloudflareApiToken = readSecret(KEY_CF_API_TOKEN),
         groqApiKey = readSecret(KEY_GROQ),
         agnesApiKey = readSecret(KEY_AGNES),
+        bigModelApiKey = readSecret(KEY_BIGMODEL),
         clodApiKey = readSecret(KEY_CLOD),
         magicHourApiKey = readSecret(KEY_MAGIC_HOUR)
     )
@@ -60,6 +63,9 @@ class AiKeyStore(context: Context) {
 
     fun saveAgnesKey(apiKey: String): Boolean =
         writeSecret(KEY_AGNES, apiKey.trim())
+
+    fun saveBigModelKey(apiKey: String): Boolean =
+        writeSecret(KEY_BIGMODEL, apiKey.trim())
 
     fun saveClodKey(apiKey: String): Boolean =
         writeSecret(KEY_CLOD, apiKey.trim())
@@ -81,6 +87,10 @@ class AiKeyStore(context: Context) {
 
     fun clearAgnesKey() {
         prefs.edit().remove(KEY_AGNES).apply()
+    }
+
+    fun clearBigModelKey() {
+        prefs.edit().remove(KEY_BIGMODEL).apply()
     }
 
     fun clearClodKey() {
@@ -177,6 +187,7 @@ class AiKeyStore(context: Context) {
         private const val KEY_CF_API_TOKEN = "enc_cf_api_token"
         private const val KEY_GROQ = "enc_groq_api_key"
         private const val KEY_AGNES = "enc_agnes_api_key"
+        private const val KEY_BIGMODEL = "enc_bigmodel_api_key"
         private const val KEY_CLOD = "enc_clod_api_key"
         private const val KEY_MAGIC_HOUR = "enc_magic_hour_api_key"
         private const val KEY_CLOD_DAY = "internal_v2_day"

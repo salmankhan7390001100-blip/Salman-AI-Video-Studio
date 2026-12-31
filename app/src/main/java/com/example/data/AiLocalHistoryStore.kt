@@ -175,9 +175,11 @@ object AiHistoryJsonCodec {
                     put("provider", log.provider)
                     put("model", log.model)
                     put("status", log.status)
-                    put("errorSnippet", log.errorSnippet.take(200))
+                    put("errorSnippet", log.errorSnippet.take(4000))
                     put("timestampMs", log.timestampMs)
                     if (log.extraInfo.isNotBlank()) put("extraInfo", log.extraInfo)
+                    if (log.mode.isNotBlank()) put("mode", log.mode)
+                    if (log.requestBody.isNotBlank()) put("requestBody", log.requestBody.take(4000))
                 }
             )
         }
@@ -199,7 +201,9 @@ object AiHistoryJsonCodec {
                             status = obj.optString("status", ""),
                             errorSnippet = obj.optString("errorSnippet", ""),
                             timestampMs = obj.optLong("timestampMs", 0L),
-                            extraInfo = obj.optString("extraInfo", "")
+                            extraInfo = obj.optString("extraInfo", ""),
+                            mode = obj.optString("mode", ""),
+                            requestBody = obj.optString("requestBody", "")
                         )
                     )
                 }

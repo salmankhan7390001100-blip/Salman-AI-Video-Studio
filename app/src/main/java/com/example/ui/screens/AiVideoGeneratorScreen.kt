@@ -688,9 +688,13 @@ fun AiVideoGeneratorScreen(
                                 strokeWidth = 3.dp,
                                 modifier = Modifier.size(36.dp)
                             )
-                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                            val displayStatus = statusText.ifBlank { SharedVideoService.URDU_STATUS_GENERATING }
+                            val isRtlStatus = containsUrduOrArabic(displayStatus)
+                            CompositionLocalProvider(
+                                LocalLayoutDirection provides if (isRtlStatus) LayoutDirection.Rtl else LayoutDirection.Ltr
+                            ) {
                                 Text(
-                                    text = statusText.ifBlank { SharedVideoService.URDU_STATUS_GENERATING },
+                                    text = displayStatus,
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.SemiBold,
                                     color = StudioTextPrimary,
@@ -908,12 +912,26 @@ private fun ResultVideoCard(
             )
         }
 
-        Text(
-            text = result.fileName,
-            fontFamily = JetBrainsMonoFontFamily,
-            fontSize = 11.sp,
-            color = StudioTextSecondary
-        )
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            if (result.providerName.isNotBlank()) {
+                Text(
+                    text = buildString {
+                        append("Made by ").append(result.providerName)
+                        if (result.modelName.isNotBlank()) append(" (").append(result.modelName).append(")")
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = StudioSuccess,
+                    modifier = Modifier.testTag("video_result_provider")
+                )
+            }
+            Text(
+                text = result.fileName,
+                fontFamily = JetBrainsMonoFontFamily,
+                fontSize = 11.sp,
+                color = StudioTextSecondary
+            )
+        }
 
         // Action Buttons Row 1: Save to Gallery + Share
         Row(

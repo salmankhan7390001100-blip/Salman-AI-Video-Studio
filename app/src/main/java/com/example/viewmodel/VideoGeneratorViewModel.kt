@@ -151,8 +151,8 @@ class VideoGeneratorViewModel(application: Application) : AndroidViewModel(appli
 
         val targetRatio = _aspectRatio.value
         val targetSec = _durationSec.value.coerceIn(MIN_DURATION_SEC, MAX_DURATION_SEC)
-        val inputFile = if (currentMode == VideoGenerationMode.IMAGE_TO_VIDEO && hasImage) {
-            File(currentImagePath!!)
+        val inputFile = if (currentMode == VideoGenerationMode.IMAGE_TO_VIDEO && !currentImagePath.isNullOrBlank()) {
+            File(currentImagePath).takeIf { it.exists() }
         } else null
 
         generationJob?.cancel()
@@ -182,7 +182,8 @@ class VideoGeneratorViewModel(application: Application) : AndroidViewModel(appli
                     userPrompt = currentPrompt,
                     ratio = targetRatio,
                     durationSec = targetSec,
-                    inputImageFile = inputFile
+                    inputImageFile = inputFile,
+                    onProgress = { progressText -> _statusText.value = progressText }
                 )
                 when (res) {
                     is AiResult.Success -> {

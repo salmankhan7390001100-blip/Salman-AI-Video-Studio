@@ -49,14 +49,18 @@ data class AiAttemptLog(
     val status: String, // e.g. "200", "403", "503", "ERR", "SKIP"
     val errorSnippet: String = "",
     val timestampMs: Long = System.currentTimeMillis(),
-    val extraInfo: String = "" // e.g. "frames=6, tx=OK"
+    val extraInfo: String = "", // e.g. "frames=6, tx=OK"
+    val mode: String = "", // e.g. "text", "keyframe", "reference"
+    val requestBody: String = "" // sanitized JSON body sent ([image] placeholders, never API keys)
 ) {
     fun formatDebugLine(): String = buildString {
         append(provider)
         if (model.isNotBlank()) append(" / ").append(model)
+        if (mode.isNotBlank()) append(" [mode=").append(mode).append("]")
         append(" [").append(status).append("]")
         if (extraInfo.isNotBlank()) append(" (").append(extraInfo).append(")")
-        if (errorSnippet.isNotBlank()) append(": ").append(errorSnippet.take(200))
+        if (requestBody.isNotBlank()) append(" body=").append(requestBody)
+        if (errorSnippet.isNotBlank()) append(": ").append(errorSnippet)
     }
 }
 
@@ -116,7 +120,13 @@ class AiAttemptHistoryBuffer(private val maxEntries: Int = MAX_ATTEMPTS) {
 
     @Synchronized
     fun add(entry: AiAttemptLog) {
-        entries.add(0, entry.copy(errorSnippet = entry.errorSnippet.take(200)))
+        entries.add(
+            0,
+            entry.copy(
+                errorSnippet = entry.errorSnippet.take(MAX_DEBUG_TEXT_LEN),
+                requestBody = entry.requestBody.take(MAX_DEBUG_TEXT_LEN)
+            )
+        )
         while (entries.size > maxEntries) {
             entries.removeAt(entries.lastIndex)
         }
@@ -137,6 +147,7 @@ class AiAttemptHistoryBuffer(private val maxEntries: Int = MAX_ATTEMPTS) {
 
     companion object {
         const val MAX_ATTEMPTS = 20
+        const val MAX_DEBUG_TEXT_LEN = 4000
     }
 }
 

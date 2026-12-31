@@ -104,6 +104,7 @@ fun SalmanStudioApp(
     val cloudflareTestState by personalAiViewModel.cloudflareTestState.collectAsStateWithLifecycle()
     val groqTestState by personalAiViewModel.groqTestState.collectAsStateWithLifecycle()
     val agnesTestState by personalAiViewModel.agnesTestState.collectAsStateWithLifecycle()
+    val bigModelTestState by personalAiViewModel.bigModelTestState.collectAsStateWithLifecycle()
     val clodTestState by personalAiViewModel.clodTestState.collectAsStateWithLifecycle()
     val magicHourTestState by personalAiViewModel.magicHourTestState.collectAsStateWithLifecycle()
     val settingsNotice by personalAiViewModel.settingsNotice.collectAsStateWithLifecycle()
@@ -430,6 +431,7 @@ fun SalmanStudioApp(
                         cloudflareTestState = cloudflareTestState,
                         groqTestState = groqTestState,
                         agnesTestState = agnesTestState,
+                        bigModelTestState = bigModelTestState,
                         clodTestState = clodTestState,
                         magicHourTestState = magicHourTestState,
                         debugMode = debugMode,
@@ -445,6 +447,8 @@ fun SalmanStudioApp(
                         onTestGroq = personalAiViewModel::testGroqConnection,
                         onSaveAgnesKey = personalAiViewModel::saveAgnesKey,
                         onTestAgnes = personalAiViewModel::testAgnesConnection,
+                        onSaveBigModelKey = personalAiViewModel::saveBigModelKey,
+                        onTestBigModel = personalAiViewModel::testBigModelConnection,
                         onSaveClodKey = personalAiViewModel::saveClodKey,
                         onTestClod = personalAiViewModel::testClodConnection,
                         onSaveMagicHourKey = personalAiViewModel::saveMagicHourKey,

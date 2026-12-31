@@ -2,14 +2,18 @@ package com.example
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import com.example.ai.AiAttemptLog
 import com.example.ai.AiKeyStore
 import com.example.ai.AiVideoProviders
+import com.example.ai.SavedAiKeys
 import com.example.ai.SharedVideoService
 import com.example.ai.VideoAspectRatio
 import com.example.ai.VideoProviderId
 import com.example.ai.VideoTrimmer
+import com.example.data.AiHistoryJsonCodec
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -34,10 +38,11 @@ class VideoGeneratorUnitTest {
     }
 
     @Test
-    fun hiddenProviderOrderIsExact() {
+    fun providerOrderIsAgnesBigModelClodMagicHour() {
         assertEquals(
             listOf(
                 VideoProviderId.AGNES,
+                VideoProviderId.BIGMODEL,
                 VideoProviderId.CLOD,
                 VideoProviderId.MAGIC_HOUR
             ),
@@ -73,10 +78,22 @@ class VideoGeneratorUnitTest {
         assertTrue("Expected video_<date>_7s.mp4, got $name", name.matches(Regex("^video_\\d{8}_\\d{6}_7s\\.mp4$")))
         val lower = name.lowercase()
         assertFalse(lower.contains("agnes"))
+        assertFalse(lower.contains("bigmodel"))
         assertFalse(lower.contains("clod"))
         assertFalse(lower.contains("magic"))
         assertFalse(lower.contains("groq"))
         assertFalse(lower.contains("gemini"))
+    }
+
+    @Test
+    fun shortPromptIsExpandedInternallyAndLongPromptUnchanged() {
+        val shortExpanded = SharedVideoService.expandShortPromptIfNeeded("A man smiling")
+        assertTrue(shortExpanded.startsWith("A man smiling, "))
+        assertTrue(shortExpanded.contains("natural realistic motion"))
+        assertTrue(shortExpanded.contains("keep the exact same face"))
+
+        val longPrompt = "A cinematic wide angle shot of a young chef walking slowly through a sunlit bakery kitchen while carrying a warm tray of bread toward the wooden counter with soft dust motes floating in golden morning light"
+        assertEquals(longPrompt, SharedVideoService.expandShortPromptIfNeeded(longPrompt))
     }
 
     @Test
@@ -90,40 +107,101 @@ class VideoGeneratorUnitTest {
         assertTrue(strict.contains("Zero face morphing"))
 
         val t2v = SharedVideoService.buildEffectiveVideoPrompt("City street at night", isImageToVideo = false)
-        assertEquals("City street at night", t2v)
+        assertTrue(t2v.startsWith("City street at night"))
+        assertFalse(t2v.contains("STRICT FACE LOCK"))
     }
 
     @Test
-    fun urduStatusAndErrorContainNoProviderNames() {
-        assertEquals("ویڈیو بن رہی ہے، تھوڑا انتظار کریں", SharedVideoService.URDU_STATUS_GENERATING)
-        assertEquals("ویڈیو نہیں بن سکی، دوبارہ کوشش کریں", SharedVideoService.URDU_ERROR_FAILED)
-        val combined = "${SharedVideoService.URDU_STATUS_GENERATING} ${SharedVideoService.URDU_ERROR_FAILED}".lowercase()
-        assertFalse(combined.contains("agnes"))
-        assertFalse(combined.contains("clod"))
-        assertFalse(combined.contains("magic"))
+    fun agnesTextKeyframeAndReferencePayloadsMatchStrictSpec() {
+        // Text to Video: mode="text", NO media fields
+        val textPayload = AiVideoProviders.buildAgnesCreatePayload("Walking in park", 5, VideoAspectRatio.PORTRAIT_9_16)
+        assertEquals("agnes-video-2.5-flash", textPayload.getString("model"))
+        assertEquals("text", textPayload.getString("mode"))
+        assertEquals("5", textPayload.getString("seconds"))
+        assertEquals("720P", textPayload.getString("size"))
+        assertEquals("9:16", textPayload.getString("aspect_ratio"))
+        assertFalse(textPayload.has("first_frame"))
+        assertFalse(textPayload.has("images"))
+        assertFalse(textPayload.has("reference_images"))
+        assertFalse(textPayload.has("width"))
+        assertFalse(textPayload.has("height"))
+
+        // Image to Video: mode="keyframe", first_frame ONLY, NO images/width/height/reference_images/aspect_ratio
+        val keyframePayload = AiVideoProviders.buildAgnesCreatePayload(
+            prompt = "Walking",
+            requestSec = 6,
+            ratio = VideoAspectRatio.PORTRAIT_9_16,
+            firstFrameDataUri = "data:image/jpeg;base64,abc"
+        )
+        assertEquals("agnes-video-2.5-flash", keyframePayload.getString("model"))
+        assertEquals("keyframe", keyframePayload.getString("mode"))
+        assertEquals("6", keyframePayload.getString("seconds"))
+        assertEquals("720P", keyframePayload.getString("size"))
+        assertEquals("data:image/jpeg;base64,abc", keyframePayload.getString("first_frame"))
+        assertFalse(keyframePayload.has("images"))
+        assertFalse(keyframePayload.has("width"))
+        assertFalse(keyframePayload.has("height"))
+        assertFalse(keyframePayload.has("reference_images"))
+        assertFalse(keyframePayload.has("aspect_ratio"))
+
+        // Reference images only: mode="reference", max 5 images
+        val refs = (1..7).map { "data:image/jpeg;base64,ref$it" }
+        val refPayload = AiVideoProviders.buildAgnesCreatePayload(
+            prompt = "Style reference",
+            requestSec = 5,
+            ratio = VideoAspectRatio.LANDSCAPE_16_9,
+            referenceImageDataUris = refs
+        )
+        assertEquals("reference", refPayload.getString("mode"))
+        assertEquals("16:9", refPayload.getString("aspect_ratio"))
+        assertEquals(5, refPayload.getJSONArray("images").length())
+        assertFalse(refPayload.has("first_frame"))
     }
 
     @Test
-    fun providerPayloadsMatchSpecifications() {
-        val agnes = AiVideoProviders.buildAgnesCreatePayload("Walking", 5, VideoAspectRatio.PORTRAIT_9_16, "data:image/jpeg;base64,abc")
-        assertEquals("agnes-video-2.5-flash", agnes.getString("model"))
-        assertEquals("5", agnes.getString("seconds"))
-        assertEquals("720P", agnes.getString("size"))
-        assertEquals("9:16", agnes.getString("aspect_ratio"))
-        assertEquals("image", agnes.getString("mode"))
-        assertEquals("data:image/jpeg;base64,abc", agnes.getJSONArray("images").getString(0))
-        assertFalse(agnes.has("width"))
-        assertFalse(agnes.has("height"))
-        assertFalse(agnes.has("reference_images"))
+    fun bigModelPayloadMatchesCogVideoXFlashSpec() {
+        val t2v = AiVideoProviders.buildBigModelCreatePayload("Ocean waves", VideoAspectRatio.LANDSCAPE_16_9)
+        assertEquals("cogvideox-flash", t2v.getString("model"))
+        assertEquals("quality", t2v.getString("quality"))
+        assertEquals(false, t2v.getBoolean("with_audio"))
+        assertEquals("1920x1080", t2v.getString("size"))
+        assertEquals(30, t2v.getInt("fps"))
+        assertFalse(t2v.has("image_url"))
 
-        val clod = AiVideoProviders.buildClodCreatePayload("Walking", 6, VideoAspectRatio.LANDSCAPE_16_9, null, "clod/minimax-h3")
-        assertEquals("clod/minimax-h3", clod.getString("model"))
-        assertEquals(6, clod.getInt("duration"))
-        assertEquals("16:9", clod.getString("aspect_ratio"))
-        assertEquals("720p", clod.getString("resolution"))
+        val i2vPortrait = AiVideoProviders.buildBigModelCreatePayload("Person waves", VideoAspectRatio.PORTRAIT_9_16, "data:image/jpeg;base64,xyz")
+        assertEquals("1080x1920", i2vPortrait.getString("size"))
+        assertEquals("data:image/jpeg;base64,xyz", i2vPortrait.getString("image_url"))
 
+        val square = AiVideoProviders.buildBigModelCreatePayload("Cube rotates", VideoAspectRatio.SQUARE_1_1)
+        assertEquals("1024x1024", square.getString("size"))
+    }
+
+    @Test
+    fun clodVideoModelPickerPicksOnlyExplicitlyFreeVideoModels() {
+        val paidOnly = """{"data":[{"id":"clod/minimax-h3","pricing":{"per_second":0.15}},{"id":"wan/3.0"}]}"""
+        assertNull(AiVideoProviders.pickClodVideoModel(paidOnly))
+
+        val paidAndFree = """{"data":[{"id":"clod/minimax-h3","pricing":{"price":0.2}},{"id":"clod/free-video-v1","pricing":{"price":0}}]}"""
+        assertEquals("clod/free-video-v1", AiVideoProviders.pickClodVideoModel(paidAndFree))
+
+        val freeFlag = """{"data":[{"id":"acme/video-gen","is_free":true}]}"""
+        assertEquals("acme/video-gen", AiVideoProviders.pickClodVideoModel(freeFlag))
+
+        val freeSuffix = """{"data":[{"id":"acme/video-fast:free"}]}"""
+        assertEquals("acme/video-fast:free", AiVideoProviders.pickClodVideoModel(freeSuffix))
+
+        val freeSuffixButPaidPrice = """{"data":[{"id":"acme/video-fast:free","pricing":{"cost":"0.05"}}]}"""
+        assertNull(AiVideoProviders.pickClodVideoModel(freeSuffixButPaidPrice))
+
+        val onlyWan21 = """{"data":[{"id":"wan-2.1","pricing":{"price":0}}]}"""
+        assertNull(AiVideoProviders.pickClodVideoModel(onlyWan21))
+    }
+
+    @Test
+    fun magicHourUsesFreeTierLtx25AndRejectsBase64() {
         val mhI2v = AiVideoProviders.buildMagicHourCreatePayload("Walking", 8, VideoAspectRatio.SQUARE_1_1, "api-assets/123/input.jpg")
-        assertEquals("kling-3.0", mhI2v.getString("model"))
+        assertEquals("ltx-2.5", mhI2v.getString("model"))
+        assertEquals("480p", mhI2v.getString("resolution"))
         assertEquals(8, mhI2v.getInt("end_seconds"))
         assertEquals("api-assets/123/input.jpg", mhI2v.getJSONObject("assets").getString("image_file_path"))
 
@@ -144,29 +222,50 @@ class VideoGeneratorUnitTest {
     }
 
     @Test
-    fun magicHourUploadUrlRequestAndResponseParseCorrectly() {
-        val req = AiVideoProviders.buildMagicHourUploadUrlRequest("jpg")
-        val item = req.getJSONArray("items").getJSONObject(0)
-        assertEquals("image", item.getString("type"))
-        assertEquals("jpg", item.getString("extension"))
+    fun sanitizeJsonReplacesImageDataWithPlaceholder() {
+        val agnes = AiVideoProviders.buildAgnesCreatePayload("Test", 5, VideoAspectRatio.PORTRAIT_9_16, "data:image/jpeg;base64,SECRETBASE64")
+        val sanitizedAgnes = AiVideoProviders.sanitizeJsonForDebugLog(agnes)
+        assertTrue(sanitizedAgnes.contains("[image]"))
+        assertFalse(sanitizedAgnes.contains("SECRETBASE64"))
+        assertTrue(sanitizedAgnes.contains("\"mode\":\"keyframe\""))
 
-        val parsed = AiVideoProviders.parseMagicHourUploadUrlResponse(
-            """{"items":[{"upload_url":"https://storage.example.com/put?sig=1","file_path":"api-assets/abc/img.jpg"}]}"""
-        )
-        assertEquals("https://storage.example.com/put?sig=1" to "api-assets/abc/img.jpg", parsed)
-        assertEquals(null, AiVideoProviders.parseMagicHourUploadUrlResponse("""{"items":[]}"""))
+        val bigModel = AiVideoProviders.buildBigModelCreatePayload("Test", VideoAspectRatio.PORTRAIT_9_16, "data:image/jpeg;base64,OTHERBASE64")
+        val sanitizedBm = AiVideoProviders.sanitizeJsonForDebugLog(bigModel)
+        assertTrue(sanitizedBm.contains("\"image_url\":\"[image]\""))
+        assertFalse(sanitizedBm.contains("OTHERBASE64"))
+
+        val refs = AiVideoProviders.buildAgnesCreatePayload("Refs", 5, VideoAspectRatio.SQUARE_1_1, referenceImageDataUris = listOf("data:image/png;base64,R1", "data:image/png;base64,R2"))
+        val sanitizedRefs = AiVideoProviders.sanitizeJsonForDebugLog(refs)
+        assertTrue(sanitizedRefs.contains("[\"[image]\",\"[image]\"]"))
+        assertFalse(sanitizedRefs.contains("R1"))
     }
 
     @Test
-    fun clodVideoModelPickerSelectsRealVideoModelAndIgnoresWan21() {
-        val withPreferred = """{"data":[{"id":"gpt-4o"},{"id":"wan-2.1"},{"id":"clod/minimax-h3"}]}"""
-        assertEquals("clod/minimax-h3", AiVideoProviders.pickClodVideoModel(withPreferred))
+    fun attemptLogCodecPreservesModeRequestBodyAndFullError() {
+        val longError = "HTTP 400 error body: " + "x".repeat(350)
+        val logs = listOf(
+            AiAttemptLog(
+                task = "VIDEO_GEN",
+                provider = "Agnes",
+                model = "agnes-video-2.5-flash",
+                status = "400",
+                errorSnippet = longError,
+                timestampMs = 123456L,
+                mode = "keyframe",
+                requestBody = """{"model":"agnes-video-2.5-flash","mode":"keyframe","first_frame":"[image]"}"""
+            )
+        )
+        val decoded = AiHistoryJsonCodec.decodeAttempts(AiHistoryJsonCodec.encodeAttempts(logs))
+        assertEquals(1, decoded.size)
+        assertEquals("keyframe", decoded[0].mode)
+        assertEquals(longError, decoded[0].errorSnippet)
+        assertTrue(decoded[0].requestBody.contains("[image]"))
+    }
 
-        val onlyWan21AndChat = """{"data":[{"id":"gpt-4o"},{"id":"wan-2.1"}]}"""
-        assertEquals(null, AiVideoProviders.pickClodVideoModel(onlyWan21AndChat))
-
-        val genericVideo = """{"data":[{"id":"acme/text-chat"},{"id":"acme/new-video-v2"}]}"""
-        assertEquals("acme/new-video-v2", AiVideoProviders.pickClodVideoModel(genericVideo))
+    @Test
+    fun savedAiKeysTracksBigModelPresence() {
+        assertFalse(SavedAiKeys().hasBigModelKey)
+        assertTrue(SavedAiKeys(bigModelApiKey = "test-key").hasBigModelKey)
     }
 
     @Test

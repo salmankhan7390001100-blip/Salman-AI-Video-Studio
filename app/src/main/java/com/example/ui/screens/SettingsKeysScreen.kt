@@ -88,6 +88,11 @@ import com.example.viewmodel.ConnectionTestState
 private const val GOOGLE_AI_STUDIO_URL = "https://aistudio.google.com/apikey"
 private const val CLOUDFLARE_DASHBOARD_URL = "https://dash.cloudflare.com/"
 private const val GROQ_CONSOLE_URL = "https://console.groq.com/keys"
+private const val AGNES_API_KEYS_URL = "https://platform.agnes-ai.com/settings/apiKeys"
+private const val BIGMODEL_API_KEYS_URL = "https://open.bigmodel.cn/usercenter/apikeys"
+private const val CLOD_API_KEYS_URL = "https://app.clod.io"
+private const val MAGIC_HOUR_API_KEYS_URL = "https://magichour.ai/developer"
+private const val API_KEY_THREE_STEPS = "1. Sign in  2. Create API Key  3. Copy and paste it here, then Save and Test"
 
 @Composable
 fun SettingsKeysScreen(
@@ -96,6 +101,7 @@ fun SettingsKeysScreen(
     cloudflareTestState: ConnectionTestState,
     groqTestState: ConnectionTestState = ConnectionTestState.Idle,
     agnesTestState: ConnectionTestState = ConnectionTestState.Idle,
+    bigModelTestState: ConnectionTestState = ConnectionTestState.Idle,
     clodTestState: ConnectionTestState = ConnectionTestState.Idle,
     magicHourTestState: ConnectionTestState = ConnectionTestState.Idle,
     debugMode: Boolean = false,
@@ -111,6 +117,8 @@ fun SettingsKeysScreen(
     onTestGroq: (String) -> Unit = {},
     onSaveAgnesKey: (String) -> Unit = {},
     onTestAgnes: (String) -> Unit = {},
+    onSaveBigModelKey: (String) -> Unit = {},
+    onTestBigModel: (String) -> Unit = {},
     onSaveClodKey: (String) -> Unit = {},
     onTestClod: (String) -> Unit = {},
     onSaveMagicHourKey: (String) -> Unit = {},
@@ -124,12 +132,14 @@ fun SettingsKeysScreen(
     var cfTokenDraft by remember { mutableStateOf(savedKeys.cloudflareApiToken) }
     var groqDraft by remember { mutableStateOf(savedKeys.groqApiKey) }
     var agnesDraft by remember { mutableStateOf(savedKeys.agnesApiKey) }
+    var bigModelDraft by remember { mutableStateOf(savedKeys.bigModelApiKey) }
     var clodDraft by remember { mutableStateOf(savedKeys.clodApiKey) }
     var magicHourDraft by remember { mutableStateOf(savedKeys.magicHourApiKey) }
     var showGeminiKey by remember { mutableStateOf(false) }
     var showCfToken by remember { mutableStateOf(false) }
     var showGroqKey by remember { mutableStateOf(false) }
     var showAgnesKey by remember { mutableStateOf(false) }
+    var showBigModelKey by remember { mutableStateOf(false) }
     var showClodKey by remember { mutableStateOf(false) }
     var showMagicHourKey by remember { mutableStateOf(false) }
 
@@ -154,6 +164,11 @@ fun SettingsKeysScreen(
     LaunchedEffect(savedKeys.agnesApiKey) {
         if (agnesDraft.isEmpty() && savedKeys.agnesApiKey.isNotEmpty()) {
             agnesDraft = savedKeys.agnesApiKey
+        }
+    }
+    LaunchedEffect(savedKeys.bigModelApiKey) {
+        if (bigModelDraft.isEmpty() && savedKeys.bigModelApiKey.isNotEmpty()) {
+            bigModelDraft = savedKeys.bigModelApiKey
         }
     }
     LaunchedEffect(savedKeys.clodApiKey) {
@@ -254,6 +269,10 @@ fun SettingsKeysScreen(
                     if (groqTestState is ConnectionTestState.Connected) add("Groq")
                     if (cloudflareTestState is ConnectionTestState.Connected) add("Cloudflare")
                     if (geminiTestState is ConnectionTestState.Connected) add("Gemini")
+                    if (agnesTestState is ConnectionTestState.Connected) add("Agnes")
+                    if (bigModelTestState is ConnectionTestState.Connected) add("BigModel")
+                    if (clodTestState is ConnectionTestState.Connected) add("CLoD")
+                    if (magicHourTestState is ConnectionTestState.Connected) add("Magic Hour")
                 }
                 val summaryText = when {
                     workingNames.isNotEmpty() -> "Working: ${workingNames.joinToString(", ")}"
@@ -262,6 +281,10 @@ fun SettingsKeysScreen(
                             if (savedKeys.hasGroqKey) add("Groq")
                             if (savedKeys.hasCloudflareKeys) add("Cloudflare")
                             if (savedKeys.hasGeminiKey) add("Gemini")
+                            if (savedKeys.hasAgnesKey) add("Agnes")
+                            if (savedKeys.hasBigModelKey) add("BigModel")
+                            if (savedKeys.hasClodKey) add("CLoD")
+                            if (savedKeys.hasMagicHourKey) add("Magic Hour")
                         }
                         if (saved.isEmpty()) "Providers: No keys saved yet"
                         else "Saved: ${saved.joinToString(", ")} • Tap Test Connection"
@@ -609,11 +632,13 @@ fun SettingsKeysScreen(
                 }
             }
 
-            // Section 4: Video Generator API Keys (Agnes, CLoD, Magic Hour)
+            // Section 4: Video Generator API Keys (Agnes -> BigModel -> CLoD -> Magic Hour)
             item {
                 VideoKeyCard(
                     title = "Agnes API Key",
-                    subtitle = "agnes-video-2.5-flash (AI Video Generator)",
+                    subtitle = "agnes-video-2.5-flash (Main AI Video Generator)",
+                    badgeText = "FREE",
+                    badgeIsFree = true,
                     label = "Paste Agnes API Key",
                     draft = agnesDraft,
                     onDraftChange = { agnesDraft = it },
@@ -622,14 +647,38 @@ fun SettingsKeysScreen(
                     testState = agnesTestState,
                     onSave = { onSaveAgnesKey(agnesDraft) },
                     onTest = { onTestAgnes(agnesDraft) },
+                    onGetFreeKey = { openExternalUrl(AGNES_API_KEYS_URL) },
+                    stepsText = API_KEY_THREE_STEPS,
                     tagPrefix = "agnes"
                 )
             }
 
             item {
                 VideoKeyCard(
+                    title = "BigModel (CogVideoX-Flash)",
+                    subtitle = "cogvideox-flash (Backup AI Video Generator)",
+                    badgeText = "FREE",
+                    badgeIsFree = true,
+                    label = "Paste BigModel API Key",
+                    draft = bigModelDraft,
+                    onDraftChange = { bigModelDraft = it },
+                    visible = showBigModelKey,
+                    onToggleVisible = { showBigModelKey = !showBigModelKey },
+                    testState = bigModelTestState,
+                    onSave = { onSaveBigModelKey(bigModelDraft) },
+                    onTest = { onTestBigModel(bigModelDraft) },
+                    onGetFreeKey = { openExternalUrl(BIGMODEL_API_KEYS_URL) },
+                    stepsText = API_KEY_THREE_STEPS,
+                    tagPrefix = "bigmodel"
+                )
+            }
+
+            item {
+                VideoKeyCard(
                     title = "CLōD API Key",
-                    subtitle = "Backup video generation provider",
+                    subtitle = "Free video models only (Backup provider)",
+                    badgeText = "FREE",
+                    badgeIsFree = true,
                     label = "Paste CLōD API Key",
                     draft = clodDraft,
                     onDraftChange = { clodDraft = it },
@@ -638,6 +687,8 @@ fun SettingsKeysScreen(
                     testState = clodTestState,
                     onSave = { onSaveClodKey(clodDraft) },
                     onTest = { onTestClod(clodDraft) },
+                    onGetFreeKey = { openExternalUrl(CLOD_API_KEYS_URL) },
+                    stepsText = API_KEY_THREE_STEPS,
                     tagPrefix = "clod"
                 )
             }
@@ -645,7 +696,9 @@ fun SettingsKeysScreen(
             item {
                 VideoKeyCard(
                     title = "Magic Hour API Key",
-                    subtitle = "Backup video generation provider",
+                    subtitle = "Free-tier fallback video provider (ltx-2.5)",
+                    badgeText = "Free credits / paid plan for best models",
+                    badgeIsFree = false,
                     label = "Paste Magic Hour API Key",
                     draft = magicHourDraft,
                     onDraftChange = { magicHourDraft = it },
@@ -654,6 +707,8 @@ fun SettingsKeysScreen(
                     testState = magicHourTestState,
                     onSave = { onSaveMagicHourKey(magicHourDraft) },
                     onTest = { onTestMagicHour(magicHourDraft) },
+                    onGetFreeKey = { openExternalUrl(MAGIC_HOUR_API_KEYS_URL) },
+                    stepsText = API_KEY_THREE_STEPS,
                     tagPrefix = "magichour"
                 )
             }
@@ -759,15 +814,24 @@ fun SettingsKeysScreen(
                                 Text(
                                     text = buildString {
                                         append(entry.model)
+                                        if (entry.mode.isNotBlank()) append(" • mode=").append(entry.mode)
                                         if (entry.extraInfo.isNotBlank()) append(" • ").append(entry.extraInfo)
                                     },
                                     fontFamily = JetBrainsMonoFontFamily,
                                     fontSize = 10.sp,
                                     color = StudioTextMuted
                                 )
+                                if (debugMode && entry.requestBody.isNotBlank()) {
+                                    Text(
+                                        text = "Body: ${entry.requestBody}",
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontSize = 10.sp,
+                                        color = StudioTextMuted
+                                    )
+                                }
                                 if (entry.errorSnippet.isNotBlank() && debugMode) {
                                     Text(
-                                        text = entry.errorSnippet.take(200),
+                                        text = entry.errorSnippet,
                                         fontFamily = JetBrainsMonoFontFamily,
                                         fontSize = 10.sp,
                                         color = StudioTextSecondary
@@ -920,6 +984,8 @@ private fun GuideLinkButton(
 private fun VideoKeyCard(
     title: String,
     subtitle: String,
+    badgeText: String,
+    badgeIsFree: Boolean,
     label: String,
     draft: String,
     onDraftChange: (String) -> Unit,
@@ -928,6 +994,8 @@ private fun VideoKeyCard(
     testState: ConnectionTestState,
     onSave: () -> Unit,
     onTest: () -> Unit,
+    onGetFreeKey: () -> Unit,
+    stepsText: String,
     tagPrefix: String
 ) {
     Column(
@@ -950,7 +1018,7 @@ private fun VideoKeyCard(
                 Icon(Icons.Rounded.MovieCreation, contentDescription = null, tint = StudioAccent, modifier = Modifier.size(20.dp))
             }
             Spacer(modifier = Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
                     text = title,
                     fontFamily = SpaceGroteskFontFamily,
@@ -963,6 +1031,23 @@ private fun VideoKeyCard(
                     style = MaterialTheme.typography.bodySmall,
                     color = StudioTextSecondary
                 )
+                Surface(
+                    color = if (badgeIsFree) StudioSuccess.copy(alpha = 0.14f) else StudioAccent.copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(6.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (badgeIsFree) StudioSuccess.copy(alpha = 0.5f) else StudioAccent.copy(alpha = 0.45f)
+                    ),
+                    modifier = Modifier.testTag("${tagPrefix}_tier_badge")
+                ) {
+                    Text(
+                        text = badgeText,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (badgeIsFree) StudioSuccess else StudioAccent,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                    )
+                }
             }
         }
 
@@ -1018,5 +1103,19 @@ private fun VideoKeyCard(
         }
 
         ConnectionStatusBanner(state = testState)
+
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            GuideLinkButton(
+                text = "Get Free API Key",
+                onClick = onGetFreeKey,
+                modifier = Modifier.testTag("${tagPrefix}_get_free_key_button")
+            )
+            Text(
+                text = stepsText,
+                style = MaterialTheme.typography.bodySmall,
+                color = StudioTextSecondary,
+                modifier = Modifier.padding(horizontal = 4.dp)
+            )
+        }
     }
 }
