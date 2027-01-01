@@ -88,11 +88,35 @@ enum class ClipFitMode(val label: String) {
 }
 
 enum class ExportResolution(val label: String, val shortSidePx: Int, val bitrateBps: Int) {
-    HD_720("720p HD", 720, 3_000_000),
-    FHD_1080("1080p FHD", 1080, 5_500_000);
+    SD_480("480p", 480, 2_000_000),
+    HD_720("720p", 720, 4_000_000),
+    FHD_1080("1080p", 1080, 8_000_000),
+    QHD_2K("2K", 1440, 14_000_000),
+    UHD_4K("4K", 2160, 28_000_000);
 
     companion object {
         const val HD_ENHANCED_BITRATE_BPS = 10_000_000
+    }
+}
+
+enum class ExportBitrate(val label: String, val multiplier: Float) {
+    LOW("Low", 0.65f),
+    RECOMMENDED("Recommended", 1.0f),
+    HIGH("High", 1.55f);
+
+    fun bitrateFor(resolution: ExportResolution, fps: Int): Int {
+        val fpsScale = when {
+            fps >= 60 -> 1.35f
+            fps <= 24 -> 0.90f
+            else -> 1.0f
+        }
+        return (resolution.bitrateBps * multiplier * fpsScale).toInt().coerceIn(800_000, 60_000_000)
+    }
+
+    fun estimatedSizeMb(durationSec: Float, resolution: ExportResolution, fps: Int): Float {
+        val safeDur = durationSec.coerceAtLeast(1f)
+        val totalBps = bitrateFor(resolution, fps).toDouble() + 128_000.0
+        return ((totalBps * safeDur) / 8.0 / (1024.0 * 1024.0)).toFloat().coerceAtLeast(0.1f)
     }
 }
 

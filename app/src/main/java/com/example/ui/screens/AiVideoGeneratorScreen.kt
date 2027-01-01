@@ -1,8 +1,6 @@
 package com.example.ui.screens
 
 import android.net.Uri
-import android.widget.MediaController
-import android.widget.VideoView
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -69,7 +67,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -87,7 +84,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
 import com.example.ai.GeneratedVideoResult
 import com.example.ai.SharedVideoService
@@ -97,6 +93,7 @@ import com.example.ai.VideoGenerationMode
 import com.example.ai.VoiceLanguage
 import com.example.data.AiGeneratedImageRecord
 import com.example.ui.components.NeonActionButton
+import com.example.ui.components.SurfaceSafeVideoPlayer
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.SpaceGroteskFontFamily
 import com.example.ui.theme.StudioAccent
@@ -139,9 +136,13 @@ fun AiVideoGeneratorScreen(
     isPlayingVoicePreview: Boolean = false,
     isGenerating: Boolean,
     elapsedSeconds: Int,
+    progressPercent: Int = 0,
     statusText: String,
     errorMessage: String?,
     resultVideo: GeneratedVideoResult?,
+    voiceRetryMessage: String? = null,
+    isRetryingVoice: Boolean = false,
+    pendingDownload: com.example.ai.PendingVideoDownload? = null,
     imageHistory: List<AiGeneratedImageRecord>,
     onBack: () -> Unit,
     onModeChange: (VideoGenerationMode) -> Unit,
@@ -160,6 +161,8 @@ fun AiVideoGeneratorScreen(
     onGenerate: () -> Unit,
     onCancel: () -> Unit,
     onRetry: () -> Unit,
+    onRetryVoiceOnly: () -> Unit = {},
+    onResumeDownload: () -> Unit = {},
     onSaveToGallery: () -> Unit,
     onShare: () -> Unit,
     onMakeAgain: () -> Unit,
@@ -710,9 +713,18 @@ fun AiVideoGeneratorScreen(
                             }
                             Switch(
                                 checked = fastMode,
-                                onCheckedChange = onToggleFastMode,
+                                onCheckedChange = { if (!isGenerating) onToggleFastMode(it) },
                                 enabled = !isGenerating,
-                                colors = SwitchDefaults.colors(checkedThumbColor = StudioNeon),
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = StudioNeon,
+                                    checkedTrackColor = StudioNeon.copy(alpha = 0.4f),
+                                    disabledCheckedThumbColor = StudioNeon,
+                                    disabledCheckedTrackColor = StudioNeon.copy(alpha = 0.4f),
+                                    disabledCheckedBorderColor = StudioNeon,
+                                    disabledUncheckedThumbColor = StudioTextSecondary,
+                                    disabledUncheckedTrackColor = StudioSurfaceElevated,
+                                    disabledUncheckedBorderColor = StudioBorder
+                                ),
                                 modifier = Modifier.testTag("video_fast_mode_switch")
                             )
                         }
@@ -737,9 +749,18 @@ fun AiVideoGeneratorScreen(
                             }
                             Switch(
                                 checked = autoVoiceEnabled,
-                                onCheckedChange = onToggleAutoVoice,
+                                onCheckedChange = { if (!isGenerating) onToggleAutoVoice(it) },
                                 enabled = !isGenerating,
-                                colors = SwitchDefaults.colors(checkedThumbColor = StudioNeon),
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = StudioNeon,
+                                    checkedTrackColor = StudioNeon.copy(alpha = 0.4f),
+                                    disabledCheckedThumbColor = StudioNeon,
+                                    disabledCheckedTrackColor = StudioNeon.copy(alpha = 0.4f),
+                                    disabledCheckedBorderColor = StudioNeon,
+                                    disabledUncheckedThumbColor = StudioTextSecondary,
+                                    disabledUncheckedTrackColor = StudioSurfaceElevated,
+                                    disabledUncheckedBorderColor = StudioBorder
+                                ),
                                 modifier = Modifier.testTag("video_auto_voice_switch")
                             )
                         }
@@ -918,12 +939,22 @@ fun AiVideoGeneratorScreen(
                                 )
                             }
                             Text(
-                                text = formatElapsed(elapsedSeconds),
+                                text = "${progressPercent.coerceIn(0, 100)}% • ${formatElapsed(elapsedSeconds)}",
                                 fontFamily = JetBrainsMonoFontFamily,
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = StudioNeon,
                                 modifier = Modifier.testTag("video_elapsed_time")
+                            )
+                            androidx.compose.material3.LinearProgressIndicator(
+                                progress = { (progressPercent.coerceIn(0, 100) / 100f) },
+                                color = StudioNeon,
+                                trackColor = StudioBorder,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(8.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .testTag("video_progress_bar")
                             )
                             OutlinedButton(
                                 onClick = onCancel,
@@ -995,11 +1026,49 @@ fun AiVideoGeneratorScreen(
                     }
                 }
 
+                // Resume unfinished download saved in History without regenerating the video
+                if (pendingDownload != null && !isGenerating) {
+                    item {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(StudioPanel)
+                                .border(1.dp, StudioNeon.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Unfinished Video Download (${pendingDownload.providerName})",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = StudioTextPrimary
+                            )
+                            Text(
+                                text = "Video is already generated. Resume download without regenerating.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = StudioTextSecondary
+                            )
+                            NeonActionButton(
+                                text = "Resume Download",
+                                icon = Icons.Rounded.Download,
+                                onClick = onResumeDownload,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("resume_video_download_button")
+                            )
+                        }
+                    }
+                }
+
                 // Result Video Card
                 if (resultVideo != null && resultVideo.file.exists() && !isGenerating) {
                     item {
                         ResultVideoCard(
                             result = resultVideo,
+                            voiceRetryMessage = voiceRetryMessage,
+                            isRetryingVoice = isRetryingVoice,
+                            onRetryVoiceOnly = onRetryVoiceOnly,
                             onSave = onSaveToGallery,
                             onShare = onShare,
                             onMakeAgain = onMakeAgain,
@@ -1039,6 +1108,9 @@ fun AiVideoGeneratorScreen(
 @Composable
 private fun ResultVideoCard(
     result: GeneratedVideoResult,
+    voiceRetryMessage: String?,
+    isRetryingVoice: Boolean,
+    onRetryVoiceOnly: () -> Unit,
     onSave: () -> Unit,
     onShare: () -> Unit,
     onMakeAgain: () -> Unit,
@@ -1086,13 +1158,7 @@ private fun ResultVideoCard(
             )
         }
 
-        // In-app Video Player
-        var videoViewRef by remember(result.file.absolutePath) { mutableStateOf<VideoView?>(null) }
-        DisposableEffect(result.file.absolutePath) {
-            onDispose {
-                runCatching { videoViewRef?.stopPlayback() }
-            }
-        }
+        // In-app Video Player (TextureView-backed Media3 ExoPlayer)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1103,26 +1169,10 @@ private fun ResultVideoCard(
                 .testTag("video_result_player"),
             contentAlignment = Alignment.Center
         ) {
-            AndroidView(
-                factory = { ctx ->
-                    VideoView(ctx).apply {
-                        val controller = MediaController(ctx)
-                        controller.setAnchorView(this)
-                        setMediaController(controller)
-                        setVideoURI(Uri.fromFile(result.file))
-                        setOnPreparedListener { mp ->
-                            mp.isLooping = true
-                            start()
-                        }
-                        videoViewRef = this
-                    }
-                },
-                update = { view ->
-                    if (view.tag != result.file.absolutePath) {
-                        view.tag = result.file.absolutePath
-                        view.setVideoURI(Uri.fromFile(result.file))
-                    }
-                },
+            SurfaceSafeVideoPlayer(
+                file = result.file,
+                isLooping = true,
+                autoPlay = true,
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -1153,6 +1203,54 @@ private fun ResultVideoCard(
                 fontSize = 11.sp,
                 color = StudioTextSecondary
             )
+        }
+
+        if (!voiceRetryMessage.isNullOrBlank()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(StudioError.copy(alpha = 0.12f))
+                    .border(1.dp, StudioError.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = voiceRetryMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = StudioTextPrimary
+                )
+                OutlinedButton(
+                    onClick = onRetryVoiceOnly,
+                    enabled = !isRetryingVoice,
+                    border = BorderStroke(1.dp, StudioNeon),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("retry_voice_only_button")
+                ) {
+                    if (isRetryingVoice) {
+                        CircularProgressIndicator(
+                            color = StudioNeon,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Voice retry ho rahi hai...", color = StudioNeon, fontWeight = FontWeight.SemiBold)
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = null,
+                            tint = StudioNeon,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Sirf Voice Dobara Try Karen", color = StudioNeon, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
         }
 
         // Action Buttons Row 1: Save to Gallery + Share

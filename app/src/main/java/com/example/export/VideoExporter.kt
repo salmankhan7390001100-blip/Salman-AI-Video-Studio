@@ -428,7 +428,7 @@ object VideoExporter {
         }
 
         val (outW, outH) = computeOutputDimensions(project, resolution)
-        val safeFps = fps.coerceIn(24, 30)
+        val safeFps = fps.coerceIn(24, 60)
         val videoTrackMuted = project.tracks.firstOrNull { it.kind == TrackKind.VIDEO }?.muted ?: false
         val textTracksVisible = project.tracks.filter { it.kind == TrackKind.TEXT && !it.hidden }.map { it.id }.toSet()
         val textClips = compactedClips.filter { it.trackId in textTracksVisible && it.text != null }
@@ -499,19 +499,6 @@ object VideoExporter {
             }
 
             val videoEffects = mutableListOf<Effect>()
-            // Fit/Fill scaling directly on GPU via Media3 Presentation
-            val layoutMode = if (clip.fitMode == ClipFitMode.FILL) {
-                Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
-            } else {
-                Presentation.LAYOUT_SCALE_TO_FIT
-            }
-            videoEffects.add(Presentation.createForWidthAndHeight(outW, outH, layoutMode))
-
-            // Fast path: only attach color matrix shader when user actually applied HD Enhance, filter, or tweak
-            if (hasCustomColorAdjustment(clip)) {
-                videoEffects.add(createColorMatrixEffect(clip.colorFilter, effectiveAdjustments(clip)))
-            }
-
             // Collect overlays only when watermark or overlapping caption exists for this clip
             val overlays = mutableListOf<TextureOverlay>()
             val overlappingTexts = textClips.filter { tc ->
@@ -531,8 +518,30 @@ object VideoExporter {
             } else if (wmBitmap != null && wmSettings != null) {
                 overlays.add(BitmapOverlay.createStaticBitmapOverlay(wmBitmap, wmSettings))
             }
-            if (overlays.isNotEmpty()) {
-                videoEffects.add(OverlayEffect(ImmutableList.copyOf(overlays)))
+
+            // Stream-copy / passthrough fast path: if a real video clip has NO effects, NO text, NO watermark,
+            // and NO speed/opacity edit, skip Presentation so Media3 Transformer transmuxes without CPU/GPU re-encode!
+            val canPassthroughSingleOrMatched = !isImage &&
+                !hasCustomColorAdjustment(clip) &&
+                overlays.isEmpty() &&
+                !clip.hdEnhanced &&
+                abs(clip.speed - 1f) <= 0.03f &&
+                clip.adjustments.opacity >= 0.99f &&
+                (videoClips.size == 1 || (asset != null && maxOf(asset.width, asset.height) > 0 && minOf(asset.width, asset.height) <= resolution.shortSidePx + 32))
+
+            if (!canPassthroughSingleOrMatched) {
+                val layoutMode = if (clip.fitMode == ClipFitMode.FILL) {
+                    Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
+                } else {
+                    Presentation.LAYOUT_SCALE_TO_FIT
+                }
+                videoEffects.add(Presentation.createForWidthAndHeight(outW, outH, layoutMode))
+                if (hasCustomColorAdjustment(clip)) {
+                    videoEffects.add(createColorMatrixEffect(clip.colorFilter, effectiveAdjustments(clip)))
+                }
+                if (overlays.isNotEmpty()) {
+                    videoEffects.add(OverlayEffect(ImmutableList.copyOf(overlays)))
+                }
             }
 
             val audioProcessors = mutableListOf<AudioProcessor>()

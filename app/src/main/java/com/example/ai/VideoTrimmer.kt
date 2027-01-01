@@ -572,4 +572,267 @@ object VideoTrimmer {
             true
         }.getOrDefault(false)
     }
+
+    /**
+     * Generates a rich, dark-purple cinematic scene bitmap locally when online image generation
+     * is unavailable so local video fallback never produces an empty failure.
+     */
+    fun createStyledSceneBitmapFile(
+        prompt: String,
+        width: Int,
+        height: Int,
+        sceneIndex: Int,
+        outputFile: File
+    ): File? = runCatching {
+        val w = (width / 2) * 2
+        val h = (height / 2) * 2
+        val bmp = Bitmap.createBitmap(w.coerceAtLeast(320), h.coerceAtLeast(320), Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        val palettes = listOf(
+            intArrayOf(0xFF0F0F1A.toInt(), 0xFF4C1D95.toInt(), 0xFF7C3AED.toInt()),
+            intArrayOf(0xFF0B1120.toInt(), 0xFF581C87.toInt(), 0xFFA855F7.toInt()),
+            intArrayOf(0xFF111827.toInt(), 0xFF312E81.toInt(), 0xFF6D28D9.toInt())
+        )
+        val colors = palettes[sceneIndex % palettes.size]
+        val gradPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = android.graphics.LinearGradient(
+                0f, 0f, bmp.width.toFloat(), bmp.height.toFloat(),
+                colors, null, android.graphics.Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRect(0f, 0f, bmp.width.toFloat(), bmp.height.toFloat(), gradPaint)
+
+        val orbX = bmp.width * (0.28f + (sceneIndex % 3) * 0.22f)
+        val orbY = bmp.height * (0.34f + ((sceneIndex + 1) % 2) * 0.14f)
+        val orbRadius = minOf(bmp.width, bmp.height) * 0.42f
+        val orbPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = android.graphics.RadialGradient(
+                orbX, orbY, orbRadius,
+                intArrayOf(0x66A855F7, 0x227C3AED, 0x00000000),
+                null, android.graphics.Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawCircle(orbX, orbY, orbRadius, orbPaint)
+
+        val label = prompt.trim().take(120)
+        if (label.isNotEmpty()) {
+            val textPaint = android.text.TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = android.graphics.Color.WHITE
+                textSize = (bmp.height * 0.044f).coerceIn(22f, 48f)
+                typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+            }
+            val padX = (bmp.width * 0.1f).toInt()
+            val textW = (bmp.width - padX * 2).coerceAtLeast(120)
+            val layout = android.text.StaticLayout.Builder
+                .obtain(label, 0, label.length, textPaint, textW)
+                .setAlignment(android.text.Layout.Alignment.ALIGN_CENTER)
+                .setLineSpacing(6f, 1.15f)
+                .setMaxLines(4)
+                .build()
+            canvas.save()
+            canvas.translate(padX.toFloat(), (bmp.height - layout.height) * 0.44f)
+            layout.draw(canvas)
+            canvas.restore()
+        }
+
+        outputFile.parentFile?.mkdirs()
+        outputFile.outputStream().use { out ->
+            bmp.compress(Bitmap.CompressFormat.JPEG, 92, out)
+        }
+        bmp.recycle()
+        outputFile.takeIf { it.exists() && it.length() > 0L }
+    }.onFailure {
+        Log.w(TAG, "Styled scene bitmap failed: ${it.message}")
+    }.getOrNull()
+
+    /**
+     * Renders 1 or more scene images into an exact-duration H.264 MP4 with slow Ken Burns
+     * zoom/pan movement, smooth scene crossfades, and crisp Urdu/English bottom caption overlay.
+     * Falls back to Media3 still-image encoding if surface encoder is unavailable.
+     */
+    suspend fun renderSlideshowKenBurnsMp4(
+        context: Context,
+        imageFiles: List<File>,
+        captionText: String,
+        width: Int,
+        height: Int,
+        durationSec: Int,
+        outputFile: File,
+        onProgress: ((Int, String) -> Unit)? = null
+    ): File? = withContext(Dispatchers.IO) {
+        val validFiles = imageFiles.filter { it.exists() && it.length() > 0L }
+        if (validFiles.isEmpty()) return@withContext null
+
+        val outW = ((width.coerceIn(480, 1280)) / 2) * 2
+        val outH = ((height.coerceIn(480, 1280)) / 2) * 2
+        val safeSec = durationSec.coerceIn(3, 10)
+        val fps = 24
+        val totalFrames = safeSec * fps
+
+        outputFile.parentFile?.mkdirs()
+        runCatching { if (outputFile.exists()) outputFile.delete() }
+
+        val bitmaps = validFiles.mapNotNull { file ->
+            runCatching {
+                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(file.absolutePath, opts)
+                var sample = 1
+                while (opts.outWidth / sample > outW * 2 && opts.outHeight / sample > outH * 2) sample *= 2
+                val loadOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+                BitmapFactory.decodeFile(file.absolutePath, loadOpts)
+            }.getOrNull()
+        }
+        if (bitmaps.isEmpty()) return@withContext null
+
+        var codec: android.media.MediaCodec? = null
+        var muxer: MediaMuxer? = null
+        var inputSurface: android.view.Surface? = null
+        var muxerStarted = false
+        var videoTrack = -1
+
+        val ok = try {
+            val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, outW, outH).apply {
+                setInteger(MediaFormat.KEY_COLOR_FORMAT, android.media.MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                setInteger(MediaFormat.KEY_BIT_RATE, 3_200_000)
+                setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            }
+            codec = android.media.MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            codec.configure(format, null, null, android.media.MediaCodec.CONFIGURE_FLAG_ENCODE)
+            inputSurface = codec.createInputSurface()
+            codec.start()
+
+            muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val bufferInfo = android.media.MediaCodec.BufferInfo()
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+
+            val cleanCap = captionText.trim().take(90)
+            val capBmp = if (cleanCap.isNotEmpty()) {
+                val tp = android.text.TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = android.graphics.Color.WHITE
+                    textSize = (outH * 0.036f).coerceIn(18f, 36f)
+                    typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+                }
+                val maxW = (outW * 0.84f).toInt().coerceAtLeast(160)
+                val layout = android.text.StaticLayout.Builder
+                    .obtain(cleanCap, 0, cleanCap.length, tp, maxW)
+                    .setAlignment(android.text.Layout.Alignment.ALIGN_CENTER)
+                    .setMaxLines(2)
+                    .build()
+                val cw = (maxW + 32).coerceAtLeast(64)
+                val ch = (layout.height + 24).coerceAtLeast(48)
+                Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888).also { cb ->
+                    val c = Canvas(cb)
+                    val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xB80F0F1A.toInt() }
+                    c.drawRoundRect(RectF(0f, 0f, cw.toFloat(), ch.toFloat()), 18f, 18f, bg)
+                    c.save()
+                    c.translate(16f, 12f)
+                    layout.draw(c)
+                    c.restore()
+                }
+            } else null
+
+            fun drainEncoder(endOfStream: Boolean) {
+                val enc = codec ?: return
+                val mx = muxer ?: return
+                if (endOfStream) enc.signalEndOfInputStream()
+                while (true) {
+                    val outIdx = enc.dequeueOutputBuffer(bufferInfo, if (endOfStream) 10_000L else 0L)
+                    when {
+                        outIdx == android.media.MediaCodec.INFO_TRY_AGAIN_LATER -> if (!endOfStream) break
+                        outIdx == android.media.MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                            if (!muxerStarted) {
+                                videoTrack = mx.addTrack(enc.outputFormat)
+                                mx.start()
+                                muxerStarted = true
+                            }
+                        }
+                        outIdx >= 0 -> {
+                            val outBuf = enc.getOutputBuffer(outIdx)
+                            if (outBuf != null && bufferInfo.size > 0 && muxerStarted && (bufferInfo.flags and android.media.MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+                                outBuf.position(bufferInfo.offset)
+                                outBuf.limit(bufferInfo.offset + bufferInfo.size)
+                                mx.writeSampleData(videoTrack, outBuf, bufferInfo)
+                            }
+                            enc.releaseOutputBuffer(outIdx, false)
+                            if ((bufferInfo.flags and android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
+                        }
+                    }
+                }
+            }
+
+            fun drawScene(canvas: Canvas, bmp: Bitmap, localProgress: Float, sceneIdx: Int, alpha: Int) {
+                paint.alpha = alpha.coerceIn(0, 255)
+                val srcRatio = bmp.width.toFloat() / bmp.height.coerceAtLeast(1)
+                val dstRatio = outW.toFloat() / outH.coerceAtLeast(1)
+                val baseW: Float
+                val baseH: Float
+                if (srcRatio > dstRatio) {
+                    baseH = outH.toFloat()
+                    baseW = baseH * srcRatio
+                } else {
+                    baseW = outW.toFloat()
+                    baseH = baseW / srcRatio
+                }
+                val zoomIn = sceneIdx % 2 == 0
+                val zoom = if (zoomIn) 1.0f + 0.14f * localProgress else 1.14f - 0.14f * localProgress
+                val drawW = baseW * zoom
+                val drawH = baseH * zoom
+                val panDir = if (sceneIdx % 2 == 0) 1f else -1f
+                val maxShiftX = ((drawW - outW) * 0.4f).coerceAtLeast(0f)
+                val shiftX = panDir * (localProgress - 0.5f) * 2f * maxShiftX
+                val left = (outW - drawW) / 2f + shiftX
+                val top = (outH - drawH) / 2f
+                canvas.drawBitmap(bmp, null, RectF(left, top, left + drawW, top + drawH), paint)
+            }
+
+            val framesPerScene = (totalFrames.toFloat() / bitmaps.size).coerceAtLeast(1f)
+            val fadeFrames = (fps * 0.45f).toInt().coerceAtLeast(1)
+            for (frame in 0 until totalFrames) {
+                val sceneIdx = (frame / framesPerScene).toInt().coerceIn(0, bitmaps.lastIndex)
+                val sceneStartFrame = sceneIdx * framesPerScene
+                val localProgress = ((frame - sceneStartFrame) / framesPerScene).coerceIn(0f, 1f)
+                val canvas = inputSurface.lockCanvas(null)
+                canvas.drawColor(0xFF0F0F1A.toInt())
+                if (sceneIdx > 0 && (frame - sceneStartFrame) < fadeFrames) {
+                    val curAlpha = (((frame - sceneStartFrame) / fadeFrames.toFloat()) * 255f).toInt().coerceIn(0, 255)
+                    drawScene(canvas, bitmaps[sceneIdx - 1], 1f, sceneIdx - 1, 255)
+                    drawScene(canvas, bitmaps[sceneIdx], localProgress, sceneIdx, curAlpha)
+                } else {
+                    drawScene(canvas, bitmaps[sceneIdx], localProgress, sceneIdx, 255)
+                }
+                if (capBmp != null) {
+                    paint.alpha = 255
+                    val cx = (outW - capBmp.width) / 2f
+                    val cy = outH - capBmp.height - outH * 0.08f
+                    canvas.drawBitmap(capBmp, cx, cy, paint)
+                }
+                inputSurface.unlockCanvasAndPost(canvas)
+                drainEncoder(endOfStream = false)
+                if (frame % 12 == 0 || frame == totalFrames - 1) {
+                    val pct = 45 + ((frame + 1) * 45) / totalFrames
+                    onProgress?.invoke(pct.coerceIn(45, 92), "Creating moving MP4 ($pct%)...")
+                }
+            }
+            drainEncoder(endOfStream = true)
+            capBmp?.recycle()
+            if (muxerStarted) {
+                runCatching { muxer.stop() }
+            }
+            outputFile.exists() && outputFile.length() > 0L
+        } catch (t: Throwable) {
+            Log.w(TAG, "Ken Burns MP4 encoding failed: ${t.message}")
+            runCatching { if (outputFile.exists()) outputFile.delete() }
+            false
+        } finally {
+            runCatching { codec?.stop() }
+            runCatching { codec?.release() }
+            runCatching { inputSurface?.release() }
+            runCatching { muxer?.release() }
+            bitmaps.forEach { runCatching { if (!it.isRecycled) it.recycle() } }
+        }
+
+        if (ok) outputFile
+        else renderImageToExactMp4(context, validFiles.first(), outW, outH, safeSec, outputFile)
+    }
 }

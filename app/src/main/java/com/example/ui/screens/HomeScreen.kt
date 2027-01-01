@@ -117,28 +117,38 @@ fun HomeScreen(
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    SalmanLogoMark(size = 42.dp, cornerRadius = 12.dp)
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Column {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SalmanLogoMark(size = 40.dp, cornerRadius = 11.dp)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Salman AI Video Studio",
                             fontFamily = SpaceGroteskFontFamily,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 17.sp,
+                            fontSize = 15.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             color = StudioTextPrimary
                         )
                         Text(
                             text = "AI ویڈیو، آواز اور ایڈیٹر",
                             style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             color = StudioNeon
                         )
                     }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
                     IconButton(
                         onClick = onOpenSettings,
                         modifier = Modifier.testTag("settings_button")
@@ -153,15 +163,26 @@ fun HomeScreen(
                         color = StudioSurface,
                         shape = RoundedCornerShape(10.dp),
                         border = androidx.compose.foundation.BorderStroke(1.dp, StudioBorder),
-                        modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable { onOpenAiTool(AiToolTab.AUTO_EDIT) }
+                        modifier = Modifier
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onOpenAiTool(AiToolTab.AUTO_EDIT) }
+                            .testTag("home_ai_hub_button")
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(Icons.Rounded.AutoAwesome, contentDescription = "AI Studio", tint = StudioNeon, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text("AI Hub", style = MaterialTheme.typography.labelLarge, color = StudioTextPrimary)
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "AI Hub",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false,
+                                color = StudioTextPrimary
+                            )
                         }
                     }
                 }

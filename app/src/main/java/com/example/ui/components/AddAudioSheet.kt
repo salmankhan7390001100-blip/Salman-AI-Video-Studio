@@ -278,7 +278,7 @@ fun AddAudioSheet(
                         }
                     }
 
-                    // Volume + Trim controls
+                    // Volume control (full real sound duration is kept; trim manually on timeline)
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -293,28 +293,15 @@ fun AddAudioSheet(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text("Volume: ${(volumeLevel * 100).toInt()}%", fontSize = 11.sp, color = StudioTextSecondary)
-                            Text("Trim: ${"%.1f".format(trimDurationSec)}s", fontSize = 11.sp, color = StudioNeon, fontFamily = JetBrainsMonoFontFamily)
+                            Text("Full length • added at playhead", fontSize = 10.sp, color = StudioNeon, fontFamily = JetBrainsMonoFontFamily)
                         }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Slider(
-                                value = volumeLevel,
-                                onValueChange = { volumeLevel = it },
-                                valueRange = 0.1f..1.5f,
-                                colors = SliderDefaults.colors(thumbColor = StudioNeon, activeTrackColor = StudioNeon),
-                                modifier = Modifier.weight(1f)
-                            )
-                            Slider(
-                                value = trimDurationSec,
-                                onValueChange = { trimDurationSec = it },
-                                valueRange = 1f..15f,
-                                colors = SliderDefaults.colors(thumbColor = TrackAudioColor, activeTrackColor = TrackAudioColor),
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
+                        Slider(
+                            value = volumeLevel,
+                            onValueChange = { volumeLevel = it },
+                            valueRange = 0.1f..1.5f,
+                            colors = SliderDefaults.colors(thumbColor = StudioNeon, activeTrackColor = StudioNeon),
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
 
                     val sourceHint = when {
@@ -358,7 +345,7 @@ fun AddAudioSheet(
                                                 val res = SoundLibraryClient.resolvePlayableFile(
                                                     context = context,
                                                     item = item,
-                                                    trimDurationSec = trimDurationSec.coerceAtMost(item.durationSec.coerceAtLeast(1f))
+                                                    trimDurationSec = item.durationSec.coerceAtLeast(1f)
                                                 )
                                                 busyItemId = null
                                                 res.onSuccess { file ->
@@ -379,15 +366,25 @@ fun AddAudioSheet(
                                             previewingId = null
                                             busyItemId = item.id
                                             libraryError = null
-                                            val targetDur = trimDurationSec.coerceIn(1f, item.durationSec.coerceAtLeast(1f))
+                                            val realItemDur = item.durationSec.coerceAtLeast(1f)
                                             val res = SoundLibraryClient.resolvePlayableFile(
                                                 context = context,
                                                 item = item,
-                                                trimDurationSec = targetDur
+                                                trimDurationSec = realItemDur
                                             )
                                             busyItemId = null
                                             res.onSuccess { file ->
-                                                onAddLibraryAudio(file, item.title, targetDur, volumeLevel)
+                                                val measuredSec = runCatching {
+                                                    val mmr = android.media.MediaMetadataRetriever()
+                                                    try {
+                                                        mmr.setDataSource(file.absolutePath)
+                                                        val ms = mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                                                        if (ms > 0L) ms / 1000f else realItemDur
+                                                    } finally {
+                                                        runCatching { mmr.release() }
+                                                    }
+                                                }.getOrDefault(realItemDur)
+                                                onAddLibraryAudio(file, item.title, measuredSec.coerceAtLeast(0.5f), volumeLevel)
                                                 onDismiss()
                                             }.onFailure { err ->
                                                 libraryError = err.message ?: "Could not add sound"

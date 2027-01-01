@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.GridOn
@@ -92,6 +93,7 @@ fun EditorScreen(
     onCycleAspectRatio: () -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
+    onAutoEdit: () -> Unit = {},
     onOpenExport: () -> Unit,
     onTogglePlay: () -> Unit,
     onRewind: () -> Unit,
@@ -191,19 +193,37 @@ fun EditorScreen(
             }
             Box(
                 modifier = Modifier
-                    .padding(end = 6.dp)
+                    .padding(end = 4.dp)
+                    .height(48.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(StudioSurface)
+                    .border(1.dp, StudioNeon.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
+                    .clickable(onClick = onAutoEdit)
+                    .padding(horizontal = 8.dp)
+                    .testTag("editor_auto_button"),
+                contentAlignment = Alignment.Center
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.AutoAwesome, contentDescription = "Auto Edit", tint = StudioNeon, modifier = Modifier.size(14.dp))
+                    Spacer(modifier = Modifier.width(3.dp))
+                    Text("Auto", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = StudioNeon, maxLines = 1, softWrap = false)
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .padding(end = 4.dp)
                     .height(48.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(Brush.horizontalGradient(listOf(StudioNeon, StudioAccent)))
                     .clickable(onClick = onOpenExport)
-                    .padding(horizontal = 12.dp)
+                    .padding(horizontal = 10.dp)
                     .testTag("export_button"),
                 contentAlignment = Alignment.Center
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.IosShare, contentDescription = "Export", tint = StudioOnPrimary, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Export", style = MaterialTheme.typography.labelLarge, color = StudioOnPrimary)
+                    Icon(Icons.Rounded.IosShare, contentDescription = "Export", tint = StudioOnPrimary, modifier = Modifier.size(15.dp))
+                    Spacer(modifier = Modifier.width(3.dp))
+                    Text("Export", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = StudioOnPrimary, maxLines = 1, softWrap = false)
                 }
             }
         }

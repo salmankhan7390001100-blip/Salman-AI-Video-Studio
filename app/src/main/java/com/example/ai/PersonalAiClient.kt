@@ -82,10 +82,7 @@ enum class AiImageStyle(
 object PersonalAiClient {
 
     val GEMINI_CHAT_MODELS = listOf(
-        "gemini-3.8-flash",
-        "gemini-2.5-flash-lite",
-        "gemini-2.5-flash",
-        "gemini-flash-latest"
+        "gemini-3.5-flash-lite"
     )
     val GEMINI_IMAGE_EDIT_MODELS = listOf(
         "gemini-2.5-flash-image",
@@ -261,12 +258,12 @@ object PersonalAiClient {
         }
     }
 
-    private const val CONNECT_TIMEOUT_MS = 15_000
-    private const val READ_TIMEOUT_GEMINI_MS = 60_000
+    private const val CONNECT_TIMEOUT_MS = 10_000
+    private const val READ_TIMEOUT_GEMINI_MS = 20_000
     private const val READ_TIMEOUT_IMAGE_MS = 60_000
     private const val READ_TIMEOUT_POLLINATIONS_MS = 90_000
-    private const val RETRY_PASS_DELAY_MS = 2_000L
-    private const val MAX_FALLBACK_PASSES = 2
+    private const val RETRY_PASS_DELAY_MS = 3_000L
+    private const val MAX_FALLBACK_PASSES = 1
 
     private val ACCOUNT_ID_REGEX = Regex("^[a-fA-F0-9]{16,64}$")
 
@@ -529,11 +526,23 @@ object PersonalAiClient {
         val triedModels = linkedSetOf<String>()
         var lastError: AiResult.Error? = null
 
-        for (pass in 1..MAX_FALLBACK_PASSES) {
-            for (model in candidates) {
-                triedModels.add(model)
-                val endpoint = "$GEMINI_API_BASE/$model:generateContent"
-                val attempt = executeGeminiSingleTextRequest(
+        for (model in candidates) {
+            triedModels.add(model)
+            val endpoint = "$GEMINI_API_BASE/$model:generateContent"
+            var attempt = executeGeminiSingleTextRequest(
+                apiKey = apiKey,
+                payload = payload,
+                endpoint = endpoint,
+                modelName = model,
+                readTimeoutMs = readTimeoutMs,
+                taskLabel = taskLabel,
+                extraInfo = extraInfo,
+                onAttempt = onAttempt
+            )
+            // If Gemini returns 503, retry once after 3 seconds then fall back to next provider
+            if (attempt is GeminiAttempt.Failure && attempt.error.statusCode == 503) {
+                delay(RETRY_PASS_DELAY_MS)
+                attempt = executeGeminiSingleTextRequest(
                     apiKey = apiKey,
                     payload = payload,
                     endpoint = endpoint,
@@ -543,21 +552,18 @@ object PersonalAiClient {
                     extraInfo = extraInfo,
                     onAttempt = onAttempt
                 )
-                when (attempt) {
-                    is GeminiAttempt.Success -> {
-                        rememberWorkingChatModel(context, model)
-                        return AiResult.Success(attempt.value)
-                    }
-                    is GeminiAttempt.Failure -> {
-                        lastError = attempt.error
-                        if (!attempt.shouldTryNextModel) {
-                            return attempt.error
-                        }
+            }
+            when (attempt) {
+                is GeminiAttempt.Success -> {
+                    rememberWorkingChatModel(context, model)
+                    return AiResult.Success(attempt.value)
+                }
+                is GeminiAttempt.Failure -> {
+                    lastError = attempt.error
+                    if (!attempt.shouldTryNextModel) {
+                        return attempt.error
                     }
                 }
-            }
-            if (pass < MAX_FALLBACK_PASSES) {
-                delay(RETRY_PASS_DELAY_MS)
             }
         }
         val modelsTried = triedModels.joinToString(", ")

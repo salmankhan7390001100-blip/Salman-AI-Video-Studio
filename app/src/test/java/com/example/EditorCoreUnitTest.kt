@@ -29,11 +29,30 @@ import org.junit.Test
 class EditorCoreUnitTest {
 
     @Test
-    fun formatTimecode_formatsMinutesSecondsFrames() {
-        assertEquals("00:00:00", formatTimecode(0f, 30))
-        assertEquals("01:05:15", formatTimecode(65.5f, 30))
-        assertEquals("00:00:00", formatTimecode(-3f, 30))
+    fun formatTimecode_formatsSimpleMinutesSeconds() {
+        assertEquals("0:00", formatTimecode(0f, 30))
+        assertEquals("0:27", formatTimecode(27.2f, 30))
+        assertEquals("1:05", formatTimecode(65.5f, 30))
+        assertEquals("0:00", formatTimecode(-3f, 30))
         assertEquals("2:05", formatDurationShort(125f))
+    }
+
+    @Test
+    fun exportQualityOptions_coverAllResolutionsAndOrderedEstimates() {
+        assertEquals(
+            listOf("480p", "720p", "1080p", "2K", "4K"),
+            com.example.model.ExportResolution.entries.map { it.label }
+        )
+        val low = com.example.model.ExportBitrate.LOW.estimatedSizeMb(60f, com.example.model.ExportResolution.HD_720, 30)
+        val rec = com.example.model.ExportBitrate.RECOMMENDED.estimatedSizeMb(60f, com.example.model.ExportResolution.HD_720, 30)
+        val high = com.example.model.ExportBitrate.HIGH.estimatedSizeMb(60f, com.example.model.ExportResolution.HD_720, 30)
+        assertTrue("Expected low < recommended < high MB estimates", low > 0f && low < rec && rec < high)
+        val fps60 = com.example.model.ExportBitrate.RECOMMENDED.estimatedSizeMb(60f, com.example.model.ExportResolution.HD_720, 60)
+        assertTrue("Expected 60fps estimate > 30fps estimate", fps60 > rec)
+        assertEquals(
+            "Video save ho gayi, voice nahi bani",
+            com.example.viewmodel.VideoGeneratorViewModel.VOICE_FAILED_KEEP_VIDEO_MSG
+        )
     }
 
     @Test

@@ -29,10 +29,11 @@ import kotlin.math.sin
 
 fun formatTimecode(seconds: Float, fps: Int = 30): String {
     val clamped = if (seconds.isFinite()) seconds.coerceAtLeast(0f) else 0f
-    val mins = floor(clamped / 60f).toInt()
-    val secs = floor(clamped % 60f).toInt()
-    val frames = floor((clamped - floor(clamped)) * fps).toInt().coerceIn(0, (fps - 1).coerceAtLeast(0))
-    return "%02d:%02d:%02d".format(mins, secs, frames)
+    val totalSec = floor(clamped).toInt()
+    val hrs = totalSec / 3600
+    val mins = (totalSec % 3600) / 60
+    val secs = totalSec % 60
+    return if (hrs > 0) "%d:%02d:%02d".format(hrs, mins, secs) else "%d:%02d".format(mins, secs)
 }
 
 fun formatDurationShort(seconds: Float): String {

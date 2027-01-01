@@ -79,6 +79,9 @@ class VideoGeneratorViewModel(application: Application) : AndroidViewModel(appli
     private val _elapsedSeconds = MutableStateFlow(0)
     val elapsedSeconds: StateFlow<Int> = _elapsedSeconds.asStateFlow()
 
+    private val _progressPercent = MutableStateFlow(0)
+    val progressPercent: StateFlow<Int> = _progressPercent.asStateFlow()
+
     private val _statusText = MutableStateFlow("")
     val statusText: StateFlow<String> = _statusText.asStateFlow()
 
@@ -91,6 +94,22 @@ class VideoGeneratorViewModel(application: Application) : AndroidViewModel(appli
     private val _actionMessage = MutableStateFlow<String?>(null)
     val actionMessage: StateFlow<String?> = _actionMessage.asStateFlow()
 
+    private val _voiceRetryMessage = MutableStateFlow<String?>(null)
+    val voiceRetryMessage: StateFlow<String?> = _voiceRetryMessage.asStateFlow()
+
+    private val _isRetryingVoice = MutableStateFlow(false)
+    val isRetryingVoice: StateFlow<Boolean> = _isRetryingVoice.asStateFlow()
+
+    private val _pendingDownload = MutableStateFlow<com.example.ai.PendingVideoDownload?>(
+        run {
+            com.example.ai.AiVideoProviders.setHistoryContext(application)
+            com.example.ai.AiVideoProviders.getPendingDownload(application)
+        }
+    )
+    val pendingDownload: StateFlow<com.example.ai.PendingVideoDownload?> = _pendingDownload.asStateFlow()
+
+    private var lastBaseVideo: GeneratedVideoResult? = null
+    private var lastScriptUsed: String = ""
     private var generationJob: Job? = null
     private var timerJob: Job? = null
     private var previewFile: File? = null
@@ -261,9 +280,13 @@ class VideoGeneratorViewModel(application: Application) : AndroidViewModel(appli
 
         _isGenerating.value = true
         _elapsedSeconds.value = 0
-        _statusText.value = if (isFast) "Fast Mode: starting video + voice..." else SharedVideoService.URDU_STATUS_GENERATING
+        _progressPercent.value = 5
+        _statusText.value = if (isFast) "Fast Mode: starting video + voice (5%)..." else SharedVideoService.URDU_STATUS_GENERATING
         _errorMessage.value = null
+        _voiceRetryMessage.value = null
         _resultVideo.value = null
+        lastBaseVideo = null
+        lastScriptUsed = ""
 
         timerJob = viewModelScope.launch {
             var sec = 0
@@ -271,6 +294,8 @@ class VideoGeneratorViewModel(application: Application) : AndroidViewModel(appli
                 delay(1_000L)
                 sec++
                 _elapsedSeconds.value = sec
+                val softPct = (5 + sec * 3).coerceAtMost(88)
+                if (softPct > _progressPercent.value) _progressPercent.value = softPct
             }
         }
 
@@ -288,7 +313,19 @@ class VideoGeneratorViewModel(application: Application) : AndroidViewModel(appli
                             durationSec = targetSec,
                             inputImageFile = inputFile,
                             fastMode = isFast,
-                            onProgress = { progressText -> _statusText.value = progressText }
+                            onProgress = { progressText ->
+                                _statusText.value = progressText
+                                val parsedPct = Regex("(\\d{1,3})%").find(progressText)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                                if (parsedPct != null) {
+                                    _progressPercent.value = parsedPct.coerceIn(5, 96)
+                                } else if (progressText.contains("scene image", ignoreCase = true)) {
+                                    _progressPercent.value = maxOf(_progressPercent.value, 35)
+                                } else if (progressText.contains("Finalizing", ignoreCase = true) || progressText.contains("Merging", ignoreCase = true)) {
+                                    _progressPercent.value = maxOf(_progressPercent.value, 85)
+                                } else if (progressText.contains("fallback", ignoreCase = true)) {
+                                    _progressPercent.value = maxOf(_progressPercent.value, 28)
+                                }
+                            }
                         )
                     }
 
@@ -331,18 +368,32 @@ class VideoGeneratorViewModel(application: Application) : AndroidViewModel(appli
                     }
                     is AiResult.Success -> {
                         val baseVideo = videoRes.data
+                        lastBaseVideo = baseVideo
                         val scriptUsed = voiceTriple?.first.orEmpty()
+                        lastScriptUsed = scriptUsed.ifBlank { rawDialogue.ifBlank { currentPrompt } }
+
+                        // Save base video to Gallery & History FIRST so voice failure can NEVER delete it
+                        _statusText.value = "Saving video..."
+                        withContext(Dispatchers.IO) {
+                            runCatching {
+                                VideoTrimmer.saveVideoToGallery(context, baseVideo.file, baseVideo.fileName)
+                            }
+                            recordVideoInHistory(context, baseVideo, hasVoice = false, voiceSource = "")
+                        }
+                        _resultVideo.value = baseVideo
+
                         val ttsRes = voiceTriple?.second
                         val voiceWav = if (ttsRes is AiResult.Success) ttsRes.data.first else null
                         val voiceSource = if (ttsRes is AiResult.Success) ttsRes.data.second else ""
 
-                        if (wantVoice && voiceWav == null) {
-                            val ttsErr = (ttsRes as? AiResult.Error)?.message ?: "Voice generation failed"
-                            _errorMessage.value = "Voice failed — video not saved silently: $ttsErr"
-                            return@launch
+                        val voiceFailed = wantVoice && voiceWav == null
+                        if (voiceFailed) {
+                            _voiceRetryMessage.value = VOICE_FAILED_KEEP_VIDEO_MSG
+                            _actionMessage.value = VOICE_FAILED_KEEP_VIDEO_MSG
                         }
 
-                        if (wantVoice || wantLogoWatermark) {
+                        if (voiceWav != null || wantLogoWatermark) {
+                            _progressPercent.value = maxOf(_progressPercent.value, 90)
                             val mergedOut = File(baseVideo.file.parentFile, "final_${baseVideo.fileName}")
                             val mergeRes = VideoTrimmer.mergeVoiceAndLogoSinglePass(
                                 context = context,
@@ -358,18 +409,41 @@ class VideoGeneratorViewModel(application: Application) : AndroidViewModel(appli
                                 is AiResult.Success -> {
                                     val finalFile = mergeRes.data
                                     val verifiedAudio = VideoTrimmer.hasAudioTrack(finalFile)
-                                    _resultVideo.value = baseVideo.copy(
+                                    val mergedResult = baseVideo.copy(
                                         file = finalFile,
                                         hasVoiceAudio = verifiedAudio,
-                                        voiceSource = voiceSource,
+                                        voiceSource = if (verifiedAudio) voiceSource else "",
                                         scriptUsed = scriptUsed
                                     )
+                                    _progressPercent.value = 100
+                                    _resultVideo.value = mergedResult
+                                    if (wantVoice && !verifiedAudio) {
+                                        _voiceRetryMessage.value = VOICE_FAILED_KEEP_VIDEO_MSG
+                                        _actionMessage.value = VOICE_FAILED_KEEP_VIDEO_MSG
+                                    } else if (verifiedAudio) {
+                                        _voiceRetryMessage.value = null
+                                        withContext(Dispatchers.IO) {
+                                            runCatching {
+                                                VideoTrimmer.saveVideoToGallery(context, finalFile, "voiced_${baseVideo.fileName}")
+                                            }
+                                            recordVideoInHistory(context, mergedResult, hasVoice = true, voiceSource = voiceSource)
+                                        }
+                                    }
                                 }
                                 is AiResult.Error -> {
-                                    _errorMessage.value = mergeRes.message
+                                    // Keep the already-saved silent base video
+                                    _progressPercent.value = 100
+                                    _resultVideo.value = baseVideo
+                                    if (wantVoice) {
+                                        _voiceRetryMessage.value = VOICE_FAILED_KEEP_VIDEO_MSG
+                                        _actionMessage.value = VOICE_FAILED_KEEP_VIDEO_MSG
+                                    } else {
+                                        _actionMessage.value = mergeRes.message
+                                    }
                                 }
                             }
                         } else {
+                            _progressPercent.value = 100
                             _resultVideo.value = baseVideo
                         }
                     }
@@ -383,7 +457,196 @@ class VideoGeneratorViewModel(application: Application) : AndroidViewModel(appli
                 timerJob = null
                 _isGenerating.value = false
                 _statusText.value = ""
+                _pendingDownload.value = com.example.ai.AiVideoProviders.getPendingDownload(getApplication())
             }
+        }
+    }
+
+    /** Resumes downloading a finished video URL saved in History without regenerating the video. */
+    fun resumePendingVideoDownload() {
+        if (_isGenerating.value) return
+        val pending = _pendingDownload.value ?: com.example.ai.AiVideoProviders.getPendingDownload(getApplication()) ?: return
+        val context = getApplication<Application>()
+        _isGenerating.value = true
+        _errorMessage.value = null
+        _statusText.value = "Resuming download from ${pending.providerName}..."
+        _progressPercent.value = 5
+
+        generationJob = viewModelScope.launch {
+            try {
+                val res = com.example.ai.AiVideoProviders.resumePendingDownload(
+                    context = context,
+                    pending = pending,
+                    onProgress = { txt ->
+                        _statusText.value = txt
+                        Regex("(\\d{1,3})%").find(txt)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { pct ->
+                            _progressPercent.value = pct.coerceIn(5, 99)
+                        }
+                    }
+                )
+                when (res) {
+                    is AiResult.Success -> {
+                        val file = res.data
+                        val dur = _durationSec.value.coerceIn(MIN_DURATION_SEC, MAX_DURATION_SEC)
+                        val ratio = _aspectRatio.value
+                        val result = GeneratedVideoResult(
+                            file = file,
+                            fileName = file.name,
+                            durationSec = dur,
+                            actualDurationMs = dur * 1000L,
+                            width = ratio.widthHd,
+                            height = ratio.heightHd,
+                            ratio = ratio,
+                            originalPrompt = _prompt.value.trim(),
+                            mode = _mode.value,
+                            providerName = pending.providerName,
+                            modelName = pending.modelName
+                        )
+                        withContext(Dispatchers.IO) {
+                            runCatching { VideoTrimmer.saveVideoToGallery(context, file, file.name) }
+                            recordVideoInHistory(context, result, hasVoice = false, voiceSource = "")
+                        }
+                        _progressPercent.value = 100
+                        _resultVideo.value = result
+                        _pendingDownload.value = null
+                        _actionMessage.value = "Video downloaded and saved to Gallery!"
+                    }
+                    is AiResult.Error -> {
+                        _errorMessage.value = res.message
+                        _pendingDownload.value = com.example.ai.AiVideoProviders.getPendingDownload(context)
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                _errorMessage.value = t.message ?: "Download failed"
+            } finally {
+                _isGenerating.value = false
+                _statusText.value = ""
+            }
+        }
+    }
+
+    /** Retries ONLY voice synthesis + audio merge onto the already-saved video (never regenerates video). */
+    fun retryVoiceOnly() {
+        if (_isRetryingVoice.value || _isGenerating.value) return
+        val base = lastBaseVideo ?: _resultVideo.value ?: return
+        if (!base.file.exists()) {
+            _actionMessage.value = "Saved video file missing"
+            return
+        }
+        val context = getApplication<Application>()
+        val savedKeys = keyStore.loadKeys()
+        val chosenVoice = _selectedVoice.value
+        val chosenLang = _voiceLanguage.value
+        val wantLogoWatermark = keyStore.isLogoWatermarkEnabled()
+        val scriptInput = _dialogueText.value.trim()
+            .ifBlank { lastScriptUsed }
+            .ifBlank { _prompt.value.trim() }
+
+        viewModelScope.launch {
+            _isRetryingVoice.value = true
+            _actionMessage.value = "Sirf voice dobara try ki ja rahi hai..."
+            try {
+                val scriptToSpeak = scriptInput.ifBlank {
+                    SharedVideoService.generateQuickUrduScript(
+                        context = context,
+                        keys = savedKeys,
+                        videoPrompt = _prompt.value,
+                        durationSec = base.durationSec
+                    )
+                }.ifBlank { "Salman AI Video Studio" }
+                val wavOut = File(context.cacheDir, "voice_retry_${UUID.randomUUID()}.wav")
+                val ttsRes = GeminiTtsClient.synthesizeToWav(
+                    context = context,
+                    geminiApiKey = savedKeys.geminiApiKey,
+                    scriptText = scriptToSpeak,
+                    defaultVoice = chosenVoice,
+                    language = chosenLang,
+                    outputFile = wavOut
+                )
+                if (ttsRes !is AiResult.Success) {
+                    runCatching { wavOut.delete() }
+                    _voiceRetryMessage.value = VOICE_FAILED_KEEP_VIDEO_MSG
+                    _actionMessage.value = VOICE_FAILED_KEEP_VIDEO_MSG
+                    return@launch
+                }
+                val (voiceFile, voiceSource) = ttsRes.data
+                val mergedOut = File(base.file.parentFile, "final_voiced_${System.currentTimeMillis()}_${base.fileName}")
+                val mergeRes = VideoTrimmer.mergeVoiceAndLogoSinglePass(
+                    context = context,
+                    videoFile = base.file,
+                    voiceWavFile = voiceFile,
+                    targetDurationSec = base.durationSec,
+                    addLogoWatermark = wantLogoWatermark,
+                    outputFile = mergedOut,
+                    onProgress = { _actionMessage.value = it }
+                )
+                runCatching { voiceFile.delete() }
+                when (mergeRes) {
+                    is AiResult.Success -> {
+                        val finalFile = mergeRes.data
+                        val verifiedAudio = VideoTrimmer.hasAudioTrack(finalFile)
+                        if (verifiedAudio) {
+                            val updated = base.copy(
+                                file = finalFile,
+                                hasVoiceAudio = true,
+                                voiceSource = voiceSource,
+                                scriptUsed = scriptToSpeak
+                            )
+                            _resultVideo.value = updated
+                            _voiceRetryMessage.value = null
+                            withContext(Dispatchers.IO) {
+                                runCatching {
+                                    VideoTrimmer.saveVideoToGallery(context, finalFile, "voiced_${base.fileName}")
+                                }
+                                recordVideoInHistory(context, updated, hasVoice = true, voiceSource = voiceSource)
+                            }
+                            _actionMessage.value = "Voice lag gayi ($voiceSource) — Video save ho gayi!"
+                        } else {
+                            _voiceRetryMessage.value = VOICE_FAILED_KEEP_VIDEO_MSG
+                            _actionMessage.value = VOICE_FAILED_KEEP_VIDEO_MSG
+                        }
+                    }
+                    is AiResult.Error -> {
+                        _voiceRetryMessage.value = VOICE_FAILED_KEEP_VIDEO_MSG
+                        _actionMessage.value = VOICE_FAILED_KEEP_VIDEO_MSG
+                    }
+                }
+            } catch (t: Throwable) {
+                _voiceRetryMessage.value = VOICE_FAILED_KEEP_VIDEO_MSG
+                _actionMessage.value = VOICE_FAILED_KEEP_VIDEO_MSG
+            } finally {
+                _isRetryingVoice.value = false
+            }
+        }
+    }
+
+    private fun recordVideoInHistory(
+        context: Application,
+        video: GeneratedVideoResult,
+        hasVoice: Boolean,
+        voiceSource: String
+    ) {
+        runCatching {
+            val prefs = context.getSharedPreferences(PREFS_VIDEO_HISTORY, Application.MODE_PRIVATE)
+            val existing = runCatching { org.json.JSONArray(prefs.getString(KEY_HISTORY_LIST, "[]")) }
+                .getOrElse { org.json.JSONArray() }
+            val entry = org.json.JSONObject().apply {
+                put("fileName", video.fileName)
+                put("path", video.file.absolutePath)
+                put("durationSec", video.durationSec)
+                put("ratio", video.ratio.label)
+                put("hasVoice", hasVoice)
+                put("voiceSource", voiceSource)
+                put("createdAt", System.currentTimeMillis())
+            }
+            val next = org.json.JSONArray().put(entry)
+            for (i in 0 until minOf(existing.length(), 19)) {
+                val obj = existing.optJSONObject(i) ?: continue
+                if (obj.optString("path") != video.file.absolutePath) next.put(obj)
+            }
+            prefs.edit().putString(KEY_HISTORY_LIST, next.toString()).apply()
         }
     }
 
@@ -395,6 +658,7 @@ class VideoGeneratorViewModel(application: Application) : AndroidViewModel(appli
         _isGenerating.value = false
         _statusText.value = ""
         _elapsedSeconds.value = 0
+        _progressPercent.value = 0
     }
 
     fun makeAgain() {
@@ -439,5 +703,8 @@ class VideoGeneratorViewModel(application: Application) : AndroidViewModel(appli
         const val MIN_DURATION_SEC = 3
         const val MAX_DURATION_SEC = 10
         const val DEFAULT_DURATION_SEC = 5
+        const val VOICE_FAILED_KEEP_VIDEO_MSG = "Video save ho gayi, voice nahi bani"
+        private const val PREFS_VIDEO_HISTORY = "salman_video_history"
+        private const val KEY_HISTORY_LIST = "history_json"
     }
 }

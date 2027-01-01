@@ -34,7 +34,7 @@ class SharedAiServiceUnitTest {
     @Test
     fun providerOrder_matchesExactSpecificationForAllTasks() {
         assertEquals(
-            listOf(AiProvider.GROQ, AiProvider.CLOUDFLARE, AiProvider.GEMINI),
+            listOf(AiProvider.GROQ, AiProvider.GEMINI, AiProvider.CLOUDFLARE),
             SharedAiService.providerOrderFor(AiTaskType.CHAT)
         )
         assertEquals(
@@ -51,7 +51,7 @@ class SharedAiServiceUnitTest {
             SharedAiService.providerOrderFor(AiTaskType.IMAGE_GENERATE)
         )
         assertEquals(
-            listOf(AiProvider.GROQ, AiProvider.CLOUDFLARE, AiProvider.GEMINI),
+            listOf(AiProvider.GROQ, AiProvider.GEMINI, AiProvider.CLOUDFLARE),
             SharedAiService.providerOrderFor(AiTaskType.SCRIPT)
         )
         assertEquals(
@@ -59,7 +59,7 @@ class SharedAiServiceUnitTest {
             SharedAiService.providerOrderFor(AiTaskType.TRANSCRIBE)
         )
         assertEquals(
-            listOf(AiProvider.GROQ, AiProvider.CLOUDFLARE, AiProvider.GEMINI),
+            listOf(AiProvider.GROQ, AiProvider.GEMINI, AiProvider.CLOUDFLARE),
             SharedAiService.providerOrderFor(AiTaskType.VIDEO_HELP)
         )
     }

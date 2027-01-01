@@ -14,6 +14,7 @@ import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -270,12 +271,13 @@ fun TimelinePanel(
             val halfViewportDp = maxWidth / 2
             val totalHeight = rulerHeight + trackHeight * project.tracks.size
 
-            // 1) User drags timeline left/right -> smoothly update playheadSec to exact position under center line
+            // 1) User drags timeline left/right -> smoothly update playheadSec (never echo programmatic scroll!)
+            val isUserDragging by scrollState.interactionSource.collectIsDraggedAsState()
             LaunchedEffect(scrollState, secToPx, maxDurationSec) {
-                snapshotFlow { scrollState.value to scrollState.isScrollInProgress }
+                snapshotFlow { scrollState.value to isUserDragging }
                     .distinctUntilChanged()
-                    .collect { (px, isDragging) ->
-                        if (isDragging && secToPx > 0f) {
+                    .collect { (px, dragging) ->
+                        if (dragging && secToPx > 0f) {
                             val sec = (px / secToPx).coerceIn(0f, maxDurationSec)
                             onSeek(sec)
                         }
@@ -284,9 +286,9 @@ fun TimelinePanel(
 
             // 2) Playback / Rewind / Step / Split moves timeline smoothly under fixed red center playhead
             LaunchedEffect(playheadSec, secToPx, isPlaying, scrollState.maxValue) {
-                if (!scrollState.isScrollInProgress) {
+                if (!isUserDragging && !scrollState.isScrollInProgress) {
                     val targetPx = (playheadSec * secToPx).roundToInt().coerceIn(0, scrollState.maxValue)
-                    if (abs(scrollState.value - targetPx) > 1) {
+                    if (abs(scrollState.value - targetPx) > 2) {
                         scrollState.scrollTo(targetPx)
                     }
                 }
@@ -338,10 +340,11 @@ fun TimelinePanel(
                                     }
                                 }
                             }
-                            for (sec in 0..tickCount step 2) {
+                            val tickStep = if (rulerTotalSec >= 90f) 5 else 2
+                            for (sec in 0..tickCount step tickStep) {
                                 if (sec * secToPx <= with(density) { contentWidthDp.toPx() }) {
                                     Text(
-                                        text = "${sec}s",
+                                        text = com.example.utils.formatDurationShort(sec.toFloat()),
                                         fontFamily = JetBrainsMonoFontFamily,
                                         fontSize = 9.sp,
                                         color = StudioTextSecondary,

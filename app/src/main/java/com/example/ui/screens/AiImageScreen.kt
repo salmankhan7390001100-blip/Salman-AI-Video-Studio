@@ -547,7 +547,7 @@ fun AiImageScreen(
                                     .testTag("ai_image_save_button")
                             )
                             ImageActionButton(
-                                text = "Add to Timeline",
+                                text = "Use in Editor",
                                 icon = Icons.Rounded.AddToQueue,
                                 accent = StudioAccent,
                                 onClick = { onAddToTimeline(record) },
@@ -749,7 +749,7 @@ fun AiImageScreen(
                             modifier = Modifier.weight(1f)
                         )
                         ImageActionButton(
-                            text = "Add 5s Clip",
+                            text = "Use in Editor",
                             icon = Icons.Rounded.AddToQueue,
                             accent = StudioAccent,
                             onClick = {

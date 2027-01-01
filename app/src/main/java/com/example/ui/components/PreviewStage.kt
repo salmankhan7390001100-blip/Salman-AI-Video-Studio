@@ -1,8 +1,11 @@
 package com.example.ui.components
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color as AndroidColor
 import android.net.Uri
+import android.view.LayoutInflater
+import android.view.TextureView
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -66,6 +69,9 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.Effect
@@ -79,6 +85,7 @@ import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
+import com.example.R
 import com.example.audio.computeFadeGain
 import com.example.model.ClipFitMode
 import com.example.model.ColorFilterPreset
@@ -315,6 +322,11 @@ fun PreviewStage(
         videoPlayer.addListener(listener)
         onDispose {
             videoPlayer.removeListener(listener)
+            runCatching {
+                videoPlayer.playWhenReady = false
+                videoPlayer.stop()
+                videoPlayer.clearVideoSurface()
+            }
             videoPlayer.release()
         }
     }
@@ -433,13 +445,13 @@ fun PreviewStage(
         videoPlayer.volume = buildClipEffectiveVolume(clip, videoTrackMuted, localT)
         videoPlayer.setPlaybackSpeed(clip.speed.coerceIn(0.25f, 3f))
 
-        val isSelfUpdate = isPlaying && abs(playheadSec - lastPlayerPushedSec) < 0.14f
+        val isSelfUpdate = isPlaying && abs(playheadSec - lastPlayerPushedSec) < 0.35f
         if (isSelfUpdate) return@LaunchedEffect
 
         val targetLocalMs = (localT * clip.speed * 1000f).toLong().coerceAtLeast(0L)
         val sameIndex = videoPlayer.currentMediaItemIndex == idx
         val posDiff = abs(videoPlayer.currentPosition - targetLocalMs)
-        val threshold = if (isPlaying) 320L else 25L
+        val threshold = if (isPlaying) 750L else 25L
 
         if (!sameIndex || posDiff > threshold) {
             videoPlayer.setSeekParameters(if (isPlaying) SeekParameters.CLOSEST_SYNC else SeekParameters.EXACT)
@@ -452,16 +464,19 @@ fun PreviewStage(
     LaunchedEffect(isPlaying, isRealVideoActive, videoPlaylistEntries, videoTrackMuted) {
         if (!isPlaying || !isRealVideoActive || videoPlaylistEntries.isEmpty()) return@LaunchedEffect
         while (isPlaying) {
+            val state = videoPlayer.playbackState
             val idx = videoPlayer.currentMediaItemIndex
             val entry = videoPlaylistEntries.getOrNull(idx)
-            if (entry != null) {
+            if (entry != null && (state == Player.STATE_READY || state == Player.STATE_ENDED)) {
                 val clip = entry.first
                 val localSec = (videoPlayer.currentPosition.coerceAtLeast(0L) / 1000f) / clip.speed.coerceAtLeast(0.25f)
                 val timelineSec = (clip.startTime + localSec).coerceIn(clip.startTime, clip.endTime + 0.05f)
                 videoPlayer.volume = buildClipEffectiveVolume(clip, videoTrackMuted, localSec)
-                lastPlayerPushedSec = timelineSec
-                val ended = videoPlayer.playbackState == Player.STATE_ENDED
-                onPlaybackTimeSync(timelineSec, ended)
+                val ended = state == Player.STATE_ENDED
+                if (videoPlayer.isPlaying || ended) {
+                    lastPlayerPushedSec = timelineSec
+                    onPlaybackTimeSync(timelineSec, ended)
+                }
                 if (ended) break
             }
             delay(33L)
@@ -482,8 +497,30 @@ fun PreviewStage(
     val audioPlayer = remember { buildAudioTrackExoPlayer(context.applicationContext) }
     var loadedAudioUri by remember { mutableStateOf("") }
 
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, videoPlayer, audioPlayer) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                runCatching {
+                    videoPlayer.pause()
+                    audioPlayer.pause()
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
     DisposableEffect(audioPlayer) {
-        onDispose { audioPlayer.release() }
+        onDispose {
+            runCatching {
+                audioPlayer.playWhenReady = false
+                audioPlayer.stop()
+            }
+            audioPlayer.release()
+        }
     }
 
     LaunchedEffect(activeAudioAsset?.uriString, activeAudioClip?.sourceStart, activeAudioClip?.sourceDuration) {
@@ -529,7 +566,7 @@ fun PreviewStage(
 
         val targetMs = (localT * clip.speed * 1000f).toLong().coerceAtLeast(0L)
         if (isPlaying) {
-            if (abs(audioPlayer.currentPosition - targetMs) > 450L) {
+            if (abs(audioPlayer.currentPosition - targetMs) > 650L) {
                 audioPlayer.seekTo(targetMs)
             }
             audioPlayer.playWhenReady = true
@@ -566,10 +603,13 @@ fun PreviewStage(
             val stageWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
             val stageHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
 
-            // LAYER 1: Real ExoPlayer PlayerView (SurfaceView) — ALWAYS unobstructed when a video clip is active
+            // LAYER 1: Real ExoPlayer PlayerView (TextureView) — avoids SurfaceView BufferQueue races inside Compose clips
             AndroidView(
                 factory = { ctx ->
-                    PlayerView(ctx).apply {
+                    @SuppressLint("InflateParams")
+                    val pv = LayoutInflater.from(ctx)
+                        .inflate(R.layout.view_texture_player, null) as PlayerView
+                    pv.apply {
                         useController = false
                         setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
                         setKeepContentOnPlayerReset(true)
@@ -602,7 +642,17 @@ fun PreviewStage(
                     pv.setOnClickListener { activeMainClip?.let { onSelectClip(it.id) } }
                 },
                 onRelease = { pv ->
-                    pv.player = null
+                    runCatching {
+                        val current = pv.player
+                        if (current != null) {
+                            current.pause()
+                            (pv.videoSurfaceView as? TextureView)?.let { tv ->
+                                current.clearVideoTextureView(tv)
+                            }
+                            current.clearVideoSurface()
+                        }
+                        pv.player = null
+                    }
                 },
                 modifier = Modifier.fillMaxSize()
             )

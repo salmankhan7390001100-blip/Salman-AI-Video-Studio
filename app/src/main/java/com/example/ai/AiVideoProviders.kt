@@ -557,9 +557,16 @@ internal object AiVideoProviders {
             val status = pollJson?.optString("status").orEmpty().lowercase()
             val directUrl = extractVideoUrl(pollJson)
             if (directUrl.isNotBlank() || status == "completed" || status == "succeeded" || status == "done") {
-                onProgress?.invoke("Downloading MP4 from Agnes...")
+                onProgress?.invoke("Downloading MP4 from Agnes... 0%")
                 val urlToDownload = directUrl.ifBlank { "$AGNES_BASE/videos/$videoId/content" }
-                val ok = downloadFile(urlToDownload, if (urlToDownload.contains("/videos/")) apiKey else null, outputFile)
+                val ok = downloadFile(
+                    url = urlToDownload,
+                    bearerKey = if (urlToDownload.contains("/videos/")) apiKey else null,
+                    dest = outputFile,
+                    providerName = "Agnes",
+                    modelName = AGNES_MODEL,
+                    onProgress = onProgress
+                )
                 if (ok) {
                     onAttempt(
                         AiAttemptLog(
@@ -701,8 +708,17 @@ internal object AiVideoProviders {
             if (status == "SUCCESS") {
                 val videoUrl = extractBigModelVideoUrl(pollJson)
                 if (videoUrl.isNotBlank()) {
-                    onProgress?.invoke("Downloading MP4 from BigModel...")
-                    if (downloadFile(videoUrl, null, outputFile)) {
+                    onProgress?.invoke("Downloading MP4 from BigModel... 0%")
+                    if (
+                        downloadFile(
+                            url = videoUrl,
+                            bearerKey = null,
+                            dest = outputFile,
+                            providerName = "BigModel",
+                            modelName = BIGMODEL_MODEL,
+                            onProgress = onProgress
+                        )
+                    ) {
                         onAttempt(
                             AiAttemptLog(
                                 task = "VIDEO_GEN",
@@ -883,12 +899,21 @@ internal object AiVideoProviders {
             val pollJson = runCatching { JSONObject(pollRes.second) }.getOrNull()
             val status = pollJson?.optString("status").orEmpty().lowercase()
             if (status == "completed" || status == "succeeded") {
-                onProgress?.invoke("Downloading MP4 from CLoD...")
+                onProgress?.invoke("Downloading MP4 from CLoD... 0%")
                 val dlUrl = pollJson?.optString("download_url").orEmpty()
                     .ifBlank { extractVideoUrl(pollJson) }
                     .ifBlank { "$CLOD_BASE/videos/$jobId/content" }
                 val auth = if (dlUrl.endsWith("/content")) apiKey else null
-                if (downloadFile(dlUrl, auth, outputFile)) {
+                if (
+                    downloadFile(
+                        url = dlUrl,
+                        bearerKey = auth,
+                        dest = outputFile,
+                        providerName = "CLoD",
+                        modelName = selectedModel,
+                        onProgress = onProgress
+                    )
+                ) {
                     onAttempt(
                         AiAttemptLog(
                             task = "VIDEO_GEN",
@@ -1147,9 +1172,18 @@ internal object AiVideoProviders {
             val pollJson = runCatching { JSONObject(pollRes.second) }.getOrNull()
             val status = pollJson?.optString("status").orEmpty().lowercase()
             if (status == "complete" || status == "completed") {
-                onProgress?.invoke("Downloading MP4 from Magic Hour...")
+                onProgress?.invoke("Downloading MP4 from Magic Hour... 0%")
                 val dlUrl = extractMagicHourDownloadUrl(pollJson)
-                if (dlUrl.isNotBlank() && downloadFile(dlUrl, null, outputFile)) {
+                if (
+                    dlUrl.isNotBlank() && downloadFile(
+                        url = dlUrl,
+                        bearerKey = null,
+                        dest = outputFile,
+                        providerName = "Magic Hour",
+                        modelName = modelName,
+                        onProgress = onProgress
+                    )
+                ) {
                     onAttempt(
                         AiAttemptLog(
                             task = "VIDEO_GEN",
@@ -1356,30 +1390,208 @@ internal object AiVideoProviders {
         }
     }
 
-    private fun downloadFile(url: String, bearerKey: String?, dest: File): Boolean {
-        var conn: HttpURLConnection? = null
-        return try {
-            dest.parentFile?.mkdirs()
-            conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = 60_000
-                instanceFollowRedirects = true
-                if (!bearerKey.isNullOrBlank()) {
-                    setRequestProperty("Authorization", "Bearer $bearerKey")
-                }
+    private const val PREFS_PENDING_DOWNLOAD = "salman_pending_video_downloads"
+    private const val KEY_PENDING_JSON = "pending_download_json"
+    private const val KEY_URL_HISTORY_JSON = "video_url_history_json"
+    private const val MAX_DOWNLOAD_RETRIES = 3
+
+    @Volatile
+    private var appContextRef: Context? = null
+
+    fun setHistoryContext(context: Context) {
+        appContextRef = context.applicationContext
+    }
+
+    fun savePendingDownload(context: Context?, url: String, providerName: String, modelName: String, outputPath: String) {
+        val ctx = context ?: appContextRef ?: return
+        if (url.isBlank()) return
+        runCatching {
+            val prefs = ctx.getSharedPreferences(PREFS_PENDING_DOWNLOAD, Context.MODE_PRIVATE)
+            val entry = JSONObject().apply {
+                put("url", url)
+                put("providerName", providerName)
+                put("modelName", modelName)
+                put("outputPath", outputPath)
+                put("createdAt", System.currentTimeMillis())
             }
-            if (conn.responseCode !in 200..299) return false
-            conn.inputStream.buffered().use { input ->
-                dest.outputStream().buffered().use { output -> input.copyTo(output) }
+            // Keep both active pending download and a 15-item URL history so finished URLs are never lost
+            val historyArr = runCatching { JSONArray(prefs.getString(KEY_URL_HISTORY_JSON, "[]")) }
+                .getOrElse { JSONArray() }
+            val next = JSONArray().put(entry)
+            for (i in 0 until minOf(historyArr.length(), 14)) {
+                val obj = historyArr.optJSONObject(i) ?: continue
+                if (obj.optString("url") != url) next.put(obj)
             }
-            dest.exists() && dest.length() > 1024L
-        } catch (t: Throwable) {
-            Log.w(TAG, "MP4 download failed: ${t.message}")
-            runCatching { if (dest.exists()) dest.delete() }
-            false
-        } finally {
-            conn?.disconnect()
+            prefs.edit()
+                .putString(KEY_PENDING_JSON, entry.toString())
+                .putString(KEY_URL_HISTORY_JSON, next.toString())
+                .apply()
         }
     }
+
+    fun getPendingDownload(context: Context? = null): PendingVideoDownload? {
+        val ctx = context ?: appContextRef ?: return null
+        return runCatching {
+            val raw = ctx.getSharedPreferences(PREFS_PENDING_DOWNLOAD, Context.MODE_PRIVATE)
+                .getString(KEY_PENDING_JSON, null) ?: return@runCatching null
+            val obj = JSONObject(raw)
+            val url = obj.optString("url").trim()
+            if (url.isEmpty()) return@runCatching null
+            PendingVideoDownload(
+                url = url,
+                providerName = obj.optString("providerName", "Video"),
+                modelName = obj.optString("modelName", ""),
+                outputPath = obj.optString("outputPath", ""),
+                createdAt = obj.optLong("createdAt", 0L)
+            )
+        }.getOrNull()
+    }
+
+    fun clearPendingDownload(context: Context? = null) {
+        val ctx = context ?: appContextRef ?: return
+        runCatching {
+            ctx.getSharedPreferences(PREFS_PENDING_DOWNLOAD, Context.MODE_PRIVATE)
+                .edit()
+                .remove(KEY_PENDING_JSON)
+                .apply()
+        }
+    }
+
+    suspend fun resumePendingDownload(
+        context: Context,
+        pending: PendingVideoDownload,
+        bearerKey: String? = null,
+        onProgress: ((String) -> Unit)? = null
+    ): AiResult<File> = withContext(Dispatchers.IO) {
+        setHistoryContext(context)
+        val outFile = if (pending.outputPath.isNotBlank()) {
+            File(pending.outputPath)
+        } else {
+            File(context.cacheDir, "resumed_${System.currentTimeMillis()}.mp4")
+        }
+        val ok = downloadFile(
+            url = pending.url,
+            bearerKey = bearerKey,
+            dest = outFile,
+            providerName = pending.providerName,
+            modelName = pending.modelName,
+            onProgress = onProgress
+        )
+        if (ok && outFile.exists() && outFile.length() > 1024L) {
+            AiResult.Success(outFile)
+        } else {
+            AiResult.Error("Download could not finish after $MAX_DOWNLOAD_RETRIES tries. Tap Resume to retry.")
+        }
+    }
+
+    internal fun formatDownloadProgress(providerName: String, downloadedBytes: Long, totalBytes: Long): String {
+        val dlMb = downloadedBytes / (1024.0 * 1024.0)
+        return if (totalBytes > 0L) {
+            val totalMb = totalBytes / (1024.0 * 1024.0)
+            val pct = ((downloadedBytes * 100.0) / totalBytes).toInt().coerceIn(0, 100)
+            "Downloading MP4 from $providerName... $pct% (${String.format(java.util.Locale.US, "%.1f", dlMb)} / ${String.format(java.util.Locale.US, "%.1f", totalMb)} MB)"
+        } else {
+            "Downloading MP4 from $providerName... ${String.format(java.util.Locale.US, "%.1f", dlMb)} MB"
+        }
+    }
+
+    private suspend fun downloadFile(
+        url: String,
+        bearerKey: String?,
+        dest: File,
+        providerName: String = "Video",
+        modelName: String = "",
+        onProgress: ((String) -> Unit)? = null
+    ): Boolean {
+        savePendingDownload(appContextRef, url, providerName, modelName, dest.absolutePath)
+        dest.parentFile?.mkdirs()
+        val partFile = File(dest.parentFile, "${dest.name}.part")
+
+        for (attempt in 1..MAX_DOWNLOAD_RETRIES) {
+            var conn: HttpURLConnection? = null
+            try {
+                val existingBytes = if (partFile.exists()) partFile.length() else 0L
+                conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 15_000
+                    readTimeout = 45_000
+                    instanceFollowRedirects = true
+                    if (!bearerKey.isNullOrBlank()) {
+                        setRequestProperty("Authorization", "Bearer $bearerKey")
+                    }
+                    if (existingBytes > 0L) {
+                        setRequestProperty("Range", "bytes=$existingBytes-")
+                    }
+                }
+                val code = conn.responseCode
+                if (code !in 200..299 && code != 206) {
+                    if (code == 416 && partFile.exists() && partFile.length() > 1024L) {
+                        partFile.renameTo(dest)
+                        clearPendingDownload(appContextRef)
+                        return dest.exists() && dest.length() > 1024L
+                    }
+                    Log.w(TAG, "MP4 download HTTP $code (attempt $attempt/$MAX_DOWNLOAD_RETRIES) from $providerName")
+                    if (attempt < MAX_DOWNLOAD_RETRIES) {
+                        onProgress?.invoke("Retrying download ($attempt/$MAX_DOWNLOAD_RETRIES) from $providerName...")
+                        delay(2_000L)
+                        continue
+                    }
+                    return false
+                }
+
+                val isResumed = (code == 206 && existingBytes > 0L)
+                val baseOffset = if (isResumed) existingBytes else 0L
+                val contentLength = conn.contentLengthLong.takeIf { it > 0L } ?: -1L
+                val totalBytes = if (contentLength > 0L) baseOffset + contentLength else -1L
+                var downloaded = baseOffset
+                var lastEmitMs = 0L
+
+                conn.inputStream.buffered(16 * 1024).use { input ->
+                    java.io.FileOutputStream(partFile, isResumed).buffered(16 * 1024).use { output ->
+                        val buffer = ByteArray(16 * 1024)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            output.write(buffer, 0, read)
+                            downloaded += read
+                            val now = System.currentTimeMillis()
+                            if (now - lastEmitMs >= 250L) {
+                                lastEmitMs = now
+                                onProgress?.invoke(formatDownloadProgress(providerName, downloaded, totalBytes))
+                            }
+                        }
+                        output.flush()
+                    }
+                }
+                if (partFile.exists() && partFile.length() > 1024L) {
+                    if (dest.exists()) dest.delete()
+                    val renamed = partFile.renameTo(dest)
+                    if (!renamed) {
+                        partFile.copyTo(dest, overwrite = true)
+                        partFile.delete()
+                    }
+                    onProgress?.invoke(formatDownloadProgress(providerName, dest.length(), dest.length()))
+                    clearPendingDownload(appContextRef)
+                    return true
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "MP4 download error (attempt $attempt/$MAX_DOWNLOAD_RETRIES) from $providerName: ${t.message}")
+                if (attempt < MAX_DOWNLOAD_RETRIES) {
+                    onProgress?.invoke("Download interrupted — retrying ($attempt/$MAX_DOWNLOAD_RETRIES)...")
+                    delay(2_000L)
+                }
+            } finally {
+                conn?.disconnect()
+            }
+        }
+        return false
+    }
 }
+
+data class PendingVideoDownload(
+    val url: String,
+    val providerName: String,
+    val modelName: String,
+    val outputPath: String,
+    val createdAt: Long
+)

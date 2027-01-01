@@ -14,6 +14,7 @@ import com.example.model.TransitionType
 import com.example.utils.containsUrduOrArabic
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.io.File
 import kotlin.math.max
@@ -140,7 +141,7 @@ object SharedAiService {
     fun providerOrderFor(taskType: AiTaskType): List<AiProvider> = when (taskType) {
         AiTaskType.CHAT,
         AiTaskType.SCRIPT,
-        AiTaskType.VIDEO_HELP -> listOf(AiProvider.GROQ, AiProvider.CLOUDFLARE, AiProvider.GEMINI)
+        AiTaskType.VIDEO_HELP -> listOf(AiProvider.GROQ, AiProvider.GEMINI, AiProvider.CLOUDFLARE)
         // Part B #3: Groq vision -> Cloudflare vision -> Gemini
         AiTaskType.VISION -> listOf(AiProvider.GROQ, AiProvider.CLOUDFLARE, AiProvider.GEMINI)
         AiTaskType.IMAGE_EDIT -> listOf(AiProvider.CLOUDFLARE, AiProvider.GEMINI)
@@ -181,44 +182,59 @@ object SharedAiService {
                 collect(AiAttemptLog(taskType.name, provider.displayName, "-", "COOLDOWN", "Skipped (2m cooldown)"))
                 continue
             }
-            val result = when (provider) {
-                AiProvider.GROQ -> GroqClient.sendChat(
-                    context = context,
-                    apiKey = keys.groqApiKey,
-                    history = history,
-                    userMessage = cleanPrompt,
-                    taskLabel = taskType.name,
-                    systemInstruction = systemInstruction,
-                    onAttempt = collect
-                )
-                AiProvider.CLOUDFLARE -> {
-                    val res = PersonalAiClient.sendCloudflareChat(
-                        context = context,
-                        accountId = keys.cloudflareAccountId,
-                        apiToken = keys.cloudflareApiToken,
-                        history = history,
-                        userMessage = cleanPrompt,
-                        systemInstruction = systemInstruction
-                    )
-                    collect(
-                        when (res) {
-                            is AiResult.Success -> AiAttemptLog(taskType.name, "Cloudflare", CloudflareAiClient.MODEL_TEXT, "200")
-                            is AiResult.Error -> AiAttemptLog(taskType.name, "Cloudflare", CloudflareAiClient.MODEL_TEXT, res.statusCode?.toString() ?: "ERR", res.rawErrorBody.ifBlank { res.message }.take(200))
+            val perProviderTimeoutMs = if (provider == AiProvider.GEMINI) 25_000L else 20_000L
+            val result = try {
+                withTimeoutOrNull(perProviderTimeoutMs) {
+                    when (provider) {
+                        AiProvider.GROQ -> GroqClient.sendChat(
+                            context = context,
+                            apiKey = keys.groqApiKey,
+                            history = history,
+                            userMessage = cleanPrompt,
+                            taskLabel = taskType.name,
+                            systemInstruction = systemInstruction,
+                            onAttempt = collect
+                        )
+                        AiProvider.CLOUDFLARE -> {
+                            val res = PersonalAiClient.sendCloudflareChat(
+                                context = context,
+                                accountId = keys.cloudflareAccountId,
+                                apiToken = keys.cloudflareApiToken,
+                                history = history,
+                                userMessage = cleanPrompt,
+                                systemInstruction = systemInstruction
+                            )
+                            collect(
+                                when (res) {
+                                    is AiResult.Success -> AiAttemptLog(taskType.name, "Cloudflare", CloudflareAiClient.MODEL_TEXT, "200")
+                                    is AiResult.Error -> AiAttemptLog(taskType.name, "Cloudflare", CloudflareAiClient.MODEL_TEXT, res.statusCode?.toString() ?: "ERR", res.rawErrorBody.ifBlank { res.message }.take(200))
+                                }
+                            )
+                            res
                         }
-                    )
-                    res
-                }
-                AiProvider.GEMINI -> PersonalAiClient.sendGeminiChat(
-                    context = context,
-                    apiKey = keys.geminiApiKey,
-                    history = history,
-                    userMessage = cleanPrompt,
-                    taskLabel = taskType.name,
-                    systemInstruction = systemInstruction,
-                    onAttempt = collect
+                        AiProvider.GEMINI -> PersonalAiClient.sendGeminiChat(
+                            context = context,
+                            apiKey = keys.geminiApiKey,
+                            history = history,
+                            userMessage = cleanPrompt,
+                            taskLabel = taskType.name,
+                            systemInstruction = systemInstruction,
+                            onAttempt = collect
+                        )
+                        AiProvider.POLLINATIONS -> AiResult.Error("Skipped", providerName = "Pollinations")
+                    }
+                } ?: AiResult.Error(
+                    message = "${provider.displayName} timed out after 20s",
+                    providerName = provider.displayName
                 )
-                AiProvider.POLLINATIONS -> continue
+            } catch (t: Throwable) {
+                if (t is kotlinx.coroutines.CancellationException) throw t
+                AiResult.Error(
+                    message = t.message ?: "${provider.displayName} error",
+                    providerName = provider.displayName
+                )
             }
+            if (provider == AiProvider.POLLINATIONS) continue
             when (result) {
                 is AiResult.Success -> {
                     healthTracker.recordSuccess(provider)

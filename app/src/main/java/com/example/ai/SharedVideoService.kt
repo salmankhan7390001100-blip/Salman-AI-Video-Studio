@@ -202,6 +202,7 @@ object SharedVideoService {
 
         onProgress?.invoke(URDU_STATUS_GENERATING)
         val enhancedBase = enhancePromptForVideo(context, keys, userPrompt, isI2v)
+        AiVideoProviders.setHistoryContext(context)
         val outDir = File(context.filesDir, "generated_videos").apply { mkdirs() }
         val finalFileName = VideoTrimmer.buildOutputFileName(safeSec)
         val finalFile = File(outDir, finalFileName)
@@ -469,11 +470,130 @@ object SharedVideoService {
             }
         }
 
+        // Automatic local fallback: generate scene images (or reuse user I2V photo / styled art)
+        // and encode a moving Ken Burns MP4 with slow zoom/pan and caption so the user always gets a video.
+        onProgress?.invoke("Creating local AI scene video (fallback)...")
+        val fallbackRes = generateLocalSceneVideoFallback(
+            context = context,
+            keys = keys,
+            prompt = userPrompt.trim(),
+            ratio = ratio,
+            durationSec = safeSec,
+            inputImageBytes = effectiveImageBytes,
+            outputFile = finalFile,
+            mode = mode,
+            reasonSummary = failures.firstOrNull().orEmpty(),
+            onProgress = onProgress
+        )
+        if (fallbackRes != null) {
+            return@withContext AiResult.Success(fallbackRes)
+        }
+
         val combinedError = when {
             failures.isNotEmpty() -> failures.joinToString("\n\n")
             !attemptedAnyProvider -> "No clean video API key configured in Settings. Add Agnes, BigModel, or CLoD API key."
             else -> URDU_ERROR_FAILED
         }
         AiResult.Error(message = combinedError, rawErrorBody = combinedError)
+    }
+
+    private suspend fun generateLocalSceneVideoFallback(
+        context: Context,
+        keys: SavedAiKeys,
+        prompt: String,
+        ratio: VideoAspectRatio,
+        durationSec: Int,
+        inputImageBytes: ByteArray?,
+        outputFile: File,
+        mode: VideoGenerationMode,
+        reasonSummary: String,
+        onProgress: ((String) -> Unit)?
+    ): GeneratedVideoResult? = withContext(Dispatchers.IO) {
+        val sceneDir = File(context.cacheDir, "local_scenes_${UUID.randomUUID()}").apply { mkdirs() }
+        try {
+            val sceneFiles = mutableListOf<File>()
+            val imageSize = when (ratio) {
+                VideoAspectRatio.PORTRAIT_9_16 -> AiImageSize.SHORT_9_16
+                VideoAspectRatio.LANDSCAPE_16_9 -> AiImageSize.LONG_16_9
+                VideoAspectRatio.SQUARE_1_1 -> AiImageSize.SQUARE_1_1
+                VideoAspectRatio.PORTRAIT_4_5 -> AiImageSize.PORTRAIT_4_5
+                VideoAspectRatio.PORTRAIT_3_4 -> AiImageSize.PORTRAIT_3_4
+            }
+
+            if (inputImageBytes != null && inputImageBytes.isNotEmpty()) {
+                val baseFile = File(sceneDir, "scene_0.jpg")
+                baseFile.writeBytes(inputImageBytes)
+                sceneFiles.add(baseFile)
+            }
+
+            val targetSceneCount = if (durationSec >= 7) 3 else 2
+            val sceneAngles = listOf(
+                "wide establishing cinematic shot",
+                "dynamic medium close-up angle",
+                "dramatic final frame with warm lighting"
+            )
+            var idx = sceneFiles.size
+            while (idx < targetSceneCount) {
+                onProgress?.invoke("Generating scene image ${idx + 1}/$targetSceneCount...")
+                val scenePrompt = "${prompt.ifBlank { "beautiful cinematic scene" }}, ${sceneAngles[idx % sceneAngles.size]}, HD, vibrant lighting"
+                val dest = File(sceneDir, "scene_$idx.jpg")
+                val imgRes = runCatching {
+                    PersonalAiClient.generatePollinationsImage(context, scenePrompt, imageSize)
+                }.getOrNull()
+                if (imgRes is AiResult.Success && imgRes.data.bytes.isNotEmpty()) {
+                    dest.writeBytes(imgRes.data.bytes)
+                    sceneFiles.add(dest)
+                } else {
+                    val localBmp = VideoTrimmer.createStyledSceneBitmapFile(
+                        prompt = prompt,
+                        width = ratio.widthHd,
+                        height = ratio.heightHd,
+                        sceneIndex = idx,
+                        outputFile = dest
+                    )
+                    if (localBmp != null) sceneFiles.add(localBmp)
+                }
+                idx++
+            }
+
+            if (sceneFiles.isEmpty()) {
+                val art = VideoTrimmer.createStyledSceneBitmapFile(prompt, ratio.widthHd, ratio.heightHd, 0, File(sceneDir, "scene_0.jpg"))
+                if (art != null) sceneFiles.add(art)
+            }
+            if (sceneFiles.isEmpty()) return@withContext null
+
+            val rendered = VideoTrimmer.renderSlideshowKenBurnsMp4(
+                context = context,
+                imageFiles = sceneFiles,
+                captionText = prompt.take(80),
+                width = ratio.widthHd,
+                height = ratio.heightHd,
+                durationSec = durationSec,
+                outputFile = outputFile,
+                onProgress = { _, msg -> onProgress?.invoke(msg) }
+            ) ?: return@withContext null
+
+            val actualMs = VideoTrimmer.getVideoDurationMs(rendered)
+            val dims = VideoTrimmer.getVideoResolution(rendered) ?: (ratio.widthHd to ratio.heightHd)
+            val note = if (reasonSummary.isNotBlank()) "Local AI Scenes MP4 (fallback)" else "Local AI Scenes MP4"
+            GeneratedVideoResult(
+                file = rendered,
+                fileName = outputFile.name,
+                durationSec = durationSec,
+                actualDurationMs = actualMs,
+                ratio = ratio,
+                width = dims.first,
+                height = dims.second,
+                originalPrompt = prompt,
+                mode = mode,
+                providerName = "Local Studio",
+                modelName = note
+            )
+        } catch (t: Throwable) {
+            Log.e(TAG, "Local scene video fallback failed: ${t.message}", t)
+            null
+        } finally {
+            runCatching { sceneDir.deleteRecursively() }
+        }
     }
 }

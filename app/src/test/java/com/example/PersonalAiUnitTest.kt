@@ -43,14 +43,12 @@ class PersonalAiUnitTest {
     @Test
     fun modelConstants_matchRequiredModels() {
         assertEquals(
-            listOf(
-                "gemini-3.8-flash",
-                "gemini-2.5-flash-lite",
-                "gemini-2.5-flash",
-                "gemini-flash-latest"
-            ),
+            listOf("gemini-3.5-flash-lite"),
             PersonalAiClient.GEMINI_CHAT_MODELS
         )
+        assertFalse(PersonalAiClient.GEMINI_CHAT_MODELS.contains("gemini-2.5-flash"))
+        assertFalse(PersonalAiClient.GEMINI_CHAT_MODELS.contains("gemini-2.5-flash-lite"))
+        assertFalse(PersonalAiClient.GEMINI_CHAT_MODELS.contains("gemini-3.8-flash"))
         assertEquals(
             listOf("gemini-2.5-flash-image", "gemini-2.0-flash-preview-image-generation"),
             PersonalAiClient.GEMINI_IMAGE_EDIT_MODELS
@@ -70,20 +68,16 @@ class PersonalAiUnitTest {
     @Test
     fun orderedModels_movesPreferredFirstWithoutDroppingFallbacks() {
         val defaults = listOf(
-            "gemini-3.8-flash",
-            "gemini-2.5-flash-lite",
-            "gemini-2.5-flash",
-            "gemini-flash-latest"
+            "gemini-3.5-flash-lite",
+            "fallback-model"
         )
         assertEquals(defaults, PersonalAiClient.orderedModels(defaults, null))
         assertEquals(
             listOf(
-                "gemini-2.5-flash-lite",
-                "gemini-3.8-flash",
-                "gemini-2.5-flash",
-                "gemini-flash-latest"
+                "fallback-model",
+                "gemini-3.5-flash-lite"
             ),
-            PersonalAiClient.orderedModels(defaults, "gemini-2.5-flash-lite")
+            PersonalAiClient.orderedModels(defaults, "fallback-model")
         )
         assertEquals(defaults, PersonalAiClient.orderedModels(defaults, "unknown-model"))
     }
@@ -284,7 +278,7 @@ class PersonalAiUnitTest {
 
     @Test
     fun geminiVisionAndEditPayloads_includeInlineImageAndExpectedModels() {
-        assertTrue(PersonalAiClient.GEMINI_CHAT_MODELS.contains("gemini-2.5-flash"))
+        assertTrue(PersonalAiClient.GEMINI_CHAT_MODELS.contains("gemini-3.5-flash-lite"))
         assertTrue(PersonalAiClient.GEMINI_IMAGE_EDIT_MODELS.contains("gemini-2.5-flash-image"))
 
         val vision = PersonalAiClient.buildGeminiVisionPayload(
@@ -386,5 +380,55 @@ class PersonalAiUnitTest {
         assertTrue(prepared.width <= 1024)
         assertTrue(prepared.height <= 1024)
         prepared.file.delete()
+    }
+
+    @Test
+    fun localSceneFallbackBitmap_createsNonEmptyJpegFile() {
+        val context = RuntimeEnvironment.getApplication()
+        val outFile = File(context.cacheDir, "scene_fallback_test_${System.currentTimeMillis()}.jpg")
+        try {
+            val generated = com.example.ai.VideoTrimmer.createStyledSceneBitmapFile(
+                prompt = "A calm sunset over Lahore",
+                width = 512,
+                height = 512,
+                sceneIndex = 0,
+                outputFile = outFile
+            )
+            org.junit.Assert.assertNotNull("Expected styled fallback JPEG to be created", generated)
+            assertTrue("Expected styled fallback JPEG to exist", generated!!.exists())
+            assertTrue("Expected styled fallback JPEG to be non-empty", generated.length() > 0L)
+        } finally {
+            outFile.delete()
+        }
+    }
+
+    @Test
+    fun autoEditBeatMusic_generatesValidRiffWaveBytes() {
+        val bytes = com.example.ai.SoundLibraryClient.generateCategoryToneWavBytes(
+            presetId = "happy_bounce",
+            durationSec = 3f
+        )
+        assertTrue("WAV output should contain header + PCM samples", bytes.size > 44)
+        val riff = String(bytes, 0, 4, Charsets.US_ASCII)
+        val wave = String(bytes, 8, 4, Charsets.US_ASCII)
+        assertEquals("RIFF", riff)
+        assertEquals("WAVE", wave)
+    }
+
+    @Test
+    fun videoDownloadProgress_formatsPercentageAndMegabytes() {
+        val withTotal = com.example.ai.AiVideoProviders.formatDownloadProgress(
+            providerName = "BigModel",
+            downloadedBytes = 5L * 1024L * 1024L,
+            totalBytes = 10L * 1024L * 1024L
+        )
+        assertEquals("Downloading MP4 from BigModel... 50% (5.0 / 10.0 MB)", withTotal)
+
+        val unknownTotal = com.example.ai.AiVideoProviders.formatDownloadProgress(
+            providerName = "BigModel",
+            downloadedBytes = 3L * 1024L * 1024L,
+            totalBytes = -1L
+        )
+        assertEquals("Downloading MP4 from BigModel... 3.0 MB", unknownTotal)
     }
 }

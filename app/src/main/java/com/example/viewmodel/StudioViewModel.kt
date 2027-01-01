@@ -19,6 +19,7 @@ import com.example.ai.AudioRecorderHelper
 import com.example.ai.PreparedVideoAttachment
 import com.example.ai.SavedAiKeys
 import com.example.ai.SharedAiService
+import com.example.ai.SoundLibraryClient
 import com.example.ai.VideoPrepareResult
 import com.example.ai.VideoUnderstandingHelper
 import com.example.audio.AudioTools
@@ -104,14 +105,19 @@ sealed interface ExportState {
     data class Working(
         val progress: Float,
         val status: String,
-        val etaText: String = ""
+        val etaText: String = "",
+        val elapsedSec: Long = 0L,
+        val thumbUriString: String? = null,
+        val thumbDrawableRes: String? = null
     ) : ExportState
     data class Done(
         val file: File,
         val mimeType: String,
         val label: String,
         val galleryUri: Uri? = null,
-        val savedToGallery: Boolean = false
+        val savedToGallery: Boolean = false,
+        val durationSec: Float = 0f,
+        val fileSizeBytes: Long = file.length()
     ) : ExportState
     data class Error(val message: String) : ExportState
 }
@@ -495,6 +501,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun onPlayerTimeSync(sec: Float, reachedEnd: Boolean = false) {
         val total = _activeProject.value?.totalDurationSec ?: 0f
         val clamped = if (sec.isFinite()) sec.coerceIn(0f, total.coerceAtLeast(0f)) else 0f
+        if (_isPlaying.value && !reachedEnd && clamped < _playheadSec.value && (_playheadSec.value - clamped) < 0.6f) {
+            return
+        }
         _playheadSec.value = clamped
         if (reachedEnd || (total > 0.05f && clamped >= total - 0.02f)) {
             pausePlayback()
@@ -612,6 +621,217 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 if (importedAssets.size == 1) "Imported ${importedAssets.first().name}$suffix"
                 else "Imported ${importedAssets.size} clips in order$suffix"
             )
+        }
+    }
+
+    /**
+     * One-tap CapCut-style Auto Edit:
+     * Imports multiple selected images & videos in order, trims each clip evenly to match
+     * the music beat, applies rotating transitions/effects/filters, generates and attaches
+     * a real background music track, adds opening/closing captions, and starts preview playback.
+     */
+    fun runInstantCapCutAutoEdit(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            try {
+                pausePlayback()
+                postStatus("Auto Edit: importing ${uris.size} clips...")
+                val app = getApplication<Application>()
+                val importedAssets = mutableListOf<MediaAsset>()
+                for (uri in uris) {
+                    runCatching {
+                        app.contentResolver.takePersistableUriPermission(
+                            uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        )
+                    }
+                    val asset = withContext(Dispatchers.IO) {
+                        runCatching { copyAndInspectUri(uri, MediaKind.VIDEO) }
+                            .onFailure { Log.e(TAG, "Auto Edit import failed: $uri", it) }
+                            .getOrNull()
+                    }
+                    if (asset != null && asset.kind != MediaKind.AUDIO) {
+                        importedAssets.add(asset)
+                    }
+                }
+                if (importedAssets.isEmpty()) {
+                    postStatus("Auto Edit: no readable images or videos were selected")
+                    return@launch
+                }
+
+                postStatus("Auto Edit: matching beat, adding transitions, filters & music...")
+                val transitions = listOf(
+                    TransitionType.CROSSFADE,
+                    TransitionType.ZOOM,
+                    TransitionType.SLIDE_LEFT,
+                    TransitionType.DISSOLVE
+                )
+                val effects = listOf(EffectPreset.ZOOM_IN, EffectPreset.ZOOM_OUT, EffectPreset.CINEMATIC)
+                val filters = listOf(
+                    ColorFilterPreset.BRIGHT,
+                    ColorFilterPreset.WARM,
+                    ColorFilterPreset.VIVID
+                )
+                val beatDurationSec = when {
+                    importedAssets.size >= 6 -> 2.2f
+                    importedAssets.size >= 4 -> 2.8f
+                    else -> 3.4f
+                }
+
+                val currentProj = _activeProject.value
+                val tracks = currentProj?.tracks ?: defaultTracks()
+                val videoTrack = tracks.firstOrNull { it.kind == TrackKind.VIDEO } ?: defaultTracks().first()
+                val textTrack = tracks.firstOrNull { it.kind == TrackKind.TEXT }
+                val audioTrack = tracks.firstOrNull { it.kind == TrackKind.AUDIO }
+
+                val builtClips = mutableListOf<TimelineClip>()
+                var cursorSec = 0f
+                importedAssets.forEachIndexed { idx, asset ->
+                    val maxSrc = if (asset.kind == MediaKind.VIDEO) asset.durationSec.coerceAtLeast(1.2f) else beatDurationSec
+                    val clipDur = if (asset.kind == MediaKind.VIDEO) minOf(beatDurationSec, maxSrc).coerceAtLeast(1.0f) else beatDurationSec
+                    builtClips.add(
+                        TimelineClip(
+                            trackId = videoTrack.id,
+                            kind = TrackKind.VIDEO,
+                            name = asset.name.take(20),
+                            assetId = asset.id,
+                            startTime = cursorSec,
+                            duration = clipDur,
+                            sourceDuration = clipDur,
+                            effect = effects[idx % effects.size],
+                            colorFilter = filters[idx % filters.size],
+                            transitionIn = if (idx == 0) TransitionType.NONE else transitions[idx % transitions.size],
+                            transitionDuration = 0.5f,
+                            volume = 0.35f,
+                            muted = false
+                        )
+                    )
+                    cursorSec += clipDur
+                }
+                val totalSec = cursorSec.coerceAtLeast(3f)
+
+                val allAssets = mutableListOf<MediaAsset>()
+                allAssets.addAll(importedAssets)
+
+                // Generate a real playable beat-matched WAV song for the full Auto Edit length
+                if (audioTrack != null) {
+                    val musicFile = withContext(Dispatchers.IO) {
+                        runCatching {
+                            val dir = File(app.filesDir, "auto_edit_music").apply { mkdirs() }
+                            val wavFile = File(dir, "auto_beat_${System.currentTimeMillis()}.wav")
+                            val bytes = SoundLibraryClient.generateCategoryToneWavBytes(
+                                presetId = "happy_bounce",
+                                durationSec = totalSec.coerceIn(2f, 30f)
+                            )
+                            wavFile.writeBytes(bytes)
+                            wavFile
+                        }.getOrNull()
+                    }
+                    if (musicFile != null && musicFile.exists()) {
+                        val musicAsset = MediaAsset(
+                            id = UUID.randomUUID().toString(),
+                            name = "Happy Morning Beat",
+                            kind = MediaKind.AUDIO,
+                            uriString = Uri.fromFile(musicFile).toString(),
+                            mimeType = "audio/wav",
+                            sizeBytes = musicFile.length(),
+                            durationSec = totalSec,
+                            width = 0,
+                            height = 0,
+                            waveformPeaks = buildWaveformPeaks(musicFile.name.hashCode())
+                        )
+                        allAssets.add(musicAsset)
+                        builtClips.add(
+                            TimelineClip(
+                                trackId = audioTrack.id,
+                                kind = TrackKind.AUDIO,
+                                name = "Auto Beat Music",
+                                assetId = musicAsset.id,
+                                accentHex = 0xFFF59E0B,
+                                startTime = 0f,
+                                duration = totalSec,
+                                sourceDuration = totalSec,
+                                volume = 0.85f,
+                                fadeIn = 0.25f,
+                                fadeOut = 0.6f
+                            )
+                        )
+                    }
+                }
+
+                // Add crisp opening & closing captions
+                if (textTrack != null) {
+                    builtClips.add(
+                        TimelineClip(
+                            trackId = textTrack.id,
+                            kind = TrackKind.TEXT,
+                            name = "Auto Title",
+                            accentHex = 0xFFA855F7,
+                            startTime = 0.1f,
+                            duration = minOf(2.4f, totalSec * 0.45f).coerceAtLeast(1.0f),
+                            text = TextStyleConfig(
+                                content = "Salman AI Studio",
+                                font = TextFontOption.MONTSERRAT,
+                                fontSizeSp = 22f,
+                                colorHex = 0xFFFFFFFF,
+                                animation = TextAnimation.POP,
+                                yOffset = 0.28f
+                            )
+                        )
+                    )
+                    if (totalSec >= 5f) {
+                        builtClips.add(
+                            TimelineClip(
+                                trackId = textTrack.id,
+                                kind = TrackKind.TEXT,
+                                name = "Auto Outro",
+                                accentHex = 0xFFA855F7,
+                                startTime = (totalSec - 2.2f).coerceAtLeast(2.6f),
+                                duration = 2.0f,
+                                text = TextStyleConfig(
+                                    content = "Auto Edit Ready ✨",
+                                    font = TextFontOption.INTER,
+                                    fontSizeSp = 20f,
+                                    colorHex = 0xFFFACC15,
+                                    animation = TextAnimation.FADE,
+                                    yOffset = 0.28f
+                                )
+                            )
+                        )
+                    }
+                }
+
+                val firstVisual = importedAssets.first()
+                val autoAspect = detectAspectRatio(firstVisual.width, firstVisual.height)
+                val updatedProject = if (currentProj == null) {
+                    VideoProject(
+                        name = "Auto Edit",
+                        settings = ProjectSettings(aspectRatio = autoAspect),
+                        mediaAssets = allAssets,
+                        tracks = tracks,
+                        clips = compactMagneticTrack(builtClips)
+                    )
+                } else {
+                    currentProj.copy(
+                        name = currentProj.name.ifBlank { "Auto Edit" },
+                        settings = currentProj.settings.copy(aspectRatio = autoAspect),
+                        mediaAssets = currentProj.mediaAssets + allAssets,
+                        clips = compactMagneticTrack(builtClips),
+                        updatedAt = System.currentTimeMillis()
+                    )
+                }
+
+                repository.saveProject(updatedProject)
+                _activeProject.value = updatedProject
+                _selectedClipId.value = updatedProject.clips.firstOrNull { it.kind == TrackKind.VIDEO }?.id
+                _playheadSec.value = 0f
+                _currentScreen.value = StudioScreen.EDITOR
+                _isPlaying.value = true
+                postStatus("Auto Edit ready! Change song/effects anytime or tap Export.")
+            } catch (t: Throwable) {
+                Log.e(TAG, "Instant Auto Edit failed", t)
+                postStatus("Auto Edit error: ${t.message ?: "Please try again"}")
+            }
         }
     }
 
@@ -1859,76 +2079,160 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     // --- Export Studio ---
     fun openExportSheet() {
         pausePlayback()
-        _exportState.value = ExportState.Idle
+        pausePlayback()
+        if (_exportState.value !is ExportState.Working) {
+            _exportState.value = ExportState.Idle
+        }
         _showExportSheet.value = true
     }
 
     fun closeExportSheet() {
-        VideoExporter.cancelActiveExport()
-        exportJob?.cancel()
+        // Keep active export running in the background with notification so user can leave the screen
+        if (_exportState.value is ExportState.Working) {
+            postStatus("Export running in background — check notification")
+        }
         _showExportSheet.value = false
     }
 
-    fun exportMp4(resolution: ExportResolution, fps: Int, includeWatermark: Boolean) {
+    fun cancelExport() {
+        VideoExporter.cancelActiveExport()
+        exportJob?.cancel()
+        exportJob = null
+        com.example.export.ExportNotificationHelper.cancel(getApplication())
+        _exportState.value = ExportState.Idle
+        postStatus("Export cancelled")
+    }
+
+    fun saveExportedToGallery() {
+        val done = _exportState.value as? ExportState.Done ?: return
+        if (!done.file.exists()) {
+            postStatus("Export file not found")
+            return
+        }
+        viewModelScope.launch {
+            val savedUri = withContext(Dispatchers.IO) {
+                VideoExporter.saveToGalleryWithUri(
+                    context = getApplication(),
+                    file = done.file,
+                    mimeType = done.mimeType,
+                    displayName = done.file.name
+                )
+            }
+            if (savedUri != null) {
+                _exportState.value = done.copy(galleryUri = savedUri, savedToGallery = true)
+                postStatus("Saved to Gallery • Movies/SalmanAI")
+            } else {
+                postStatus("Could not save to Gallery")
+            }
+        }
+    }
+
+    fun exportMp4(
+        resolution: ExportResolution,
+        fps: Int,
+        includeWatermark: Boolean,
+        bitrateOverrideBps: Int = resolution.bitrateBps
+    ) {
         val proj = _activeProject.value ?: return
         val compactedProj = proj.copy(clips = compactMagneticTrack(proj.clips))
         if (compactedProj.clips.none { it.kind == TrackKind.VIDEO || it.kind == TrackKind.OVERLAY }) {
             _exportState.value = ExportState.Error("Add at least one video or image clip before exporting.")
             return
         }
+        val firstVideoClip = compactedProj.clips.filter { it.kind == TrackKind.VIDEO }.minByOrNull { it.startTime }
+        val firstAsset = firstVideoClip?.let { c -> compactedProj.mediaAssets.firstOrNull { it.id == c.assetId } }
+        val thumbUri = firstAsset?.uriString?.takeIf { it.isNotBlank() }
+        val thumbRes = firstAsset?.drawableResName?.takeIf { it.isNotBlank() }
+
         val hasHdEnhanced = compactedProj.clips.any { it.hdEnhanced }
-        val effectiveResolution = if (hasHdEnhanced) ExportResolution.FHD_1080 else resolution
-        val effectiveBitrate = if (hasHdEnhanced) {
+        val effectiveResolution = if (hasHdEnhanced && resolution.shortSidePx < ExportResolution.FHD_1080.shortSidePx) {
+            ExportResolution.FHD_1080
+        } else {
+            resolution
+        }
+        val effectiveBitrate = if (hasHdEnhanced && bitrateOverrideBps < ExportResolution.HD_ENHANCED_BITRATE_BPS) {
             ExportResolution.HD_ENHANCED_BITRATE_BPS
         } else {
-            effectiveResolution.bitrateBps
+            bitrateOverrideBps
         }
+        val appContext = getApplication<Application>()
+        val startedAtMs = System.currentTimeMillis()
+        var lastNotifAtMs = 0L
+
         VideoExporter.cancelActiveExport()
         exportJob?.cancel()
         exportJob = viewModelScope.launch {
             _exportState.value = ExportState.Working(
-                0f,
-                if (hasHdEnhanced) "Starting 1080p HD Enhanced export..." else "Starting hardware encoder...",
-                ""
+                progress = 0f,
+                status = if (hasHdEnhanced) "Starting 1080p HD Enhanced export..." else "Preparing hardware encoder...",
+                etaText = "",
+                elapsedSec = 0L,
+                thumbUriString = thumbUri,
+                thumbDrawableRes = thumbRes
             )
+            com.example.export.ExportNotificationHelper.showProgress(appContext, proj.name, 0, "")
             try {
                 val file = VideoExporter.exportWithMedia3Transformer(
-                    context = getApplication(),
+                    context = appContext,
                     project = compactedProj,
                     resolution = effectiveResolution,
                     bitrateOverrideBps = effectiveBitrate,
                     fps = fps,
                     includeWatermark = includeWatermark,
                     onProgress = { prog, etaText, status ->
+                        val elapsed = ((System.currentTimeMillis() - startedAtMs) / 1000L).coerceAtLeast(0L)
                         _exportState.value = ExportState.Working(
                             progress = prog,
                             status = status,
-                            etaText = etaText
+                            etaText = etaText,
+                            elapsedSec = elapsed,
+                            thumbUriString = thumbUri,
+                            thumbDrawableRes = thumbRes
                         )
+                        val now = System.currentTimeMillis()
+                        if (now - lastNotifAtMs >= 750L || prog >= 0.99f) {
+                            lastNotifAtMs = now
+                            val pct = (prog.coerceIn(0f, 1f) * 100f).toInt()
+                            com.example.export.ExportNotificationHelper.showProgress(appContext, proj.name, pct, etaText)
+                        }
                     }
                 )
-                _exportState.value = ExportState.Working(0.99f, "Saving to Gallery...", "")
+                val elapsed = ((System.currentTimeMillis() - startedAtMs) / 1000L).coerceAtLeast(0L)
+                _exportState.value = ExportState.Working(
+                    progress = 0.99f,
+                    status = "Saving to Gallery...",
+                    etaText = "",
+                    elapsedSec = elapsed,
+                    thumbUriString = thumbUri,
+                    thumbDrawableRes = thumbRes
+                )
                 val savedUri = withContext(Dispatchers.IO) {
                     VideoExporter.saveToGalleryWithUri(
-                        context = getApplication(),
+                        context = appContext,
                         file = file,
                         mimeType = "video/mp4",
                         displayName = file.name
                     )
                 }
+                val sizeBytes = file.length()
+                val label = if (savedUri != null) {
+                    "Saved to Gallery • Movies/SalmanAI"
+                } else {
+                    "Exported MP4 (${com.example.utils.formatFileSize(sizeBytes)}) — tap Save or Share"
+                }
                 _exportState.value = ExportState.Done(
                     file = file,
                     mimeType = "video/mp4",
-                    label = if (savedUri != null) {
-                        "Saved to Gallery • Movies/SalmanAI"
-                    } else {
-                        "Exported MP4 (${file.length() / 1024} KB) — use Share to save"
-                    },
+                    label = label,
                     galleryUri = savedUri,
-                    savedToGallery = savedUri != null
+                    savedToGallery = savedUri != null,
+                    durationSec = compactedProj.totalDurationSec,
+                    fileSizeBytes = sizeBytes
                 )
+                com.example.export.ExportNotificationHelper.showCompleted(appContext, proj.name, label)
             } catch (e: CancellationException) {
                 VideoExporter.cancelActiveExport()
+                com.example.export.ExportNotificationHelper.cancel(appContext)
                 _exportState.value = ExportState.Idle
                 throw e
             } catch (e: Exception) {
@@ -1936,6 +2240,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 val detail = e.message?.takeIf { it.isNotBlank() }
                     ?: e.localizedMessage?.takeIf { it.isNotBlank() }
                     ?: e.javaClass.simpleName
+                com.example.export.ExportNotificationHelper.showError(appContext, proj.name, detail)
                 _exportState.value = ExportState.Error("Export failed: $detail")
             }
         }

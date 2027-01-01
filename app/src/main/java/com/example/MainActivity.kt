@@ -1,8 +1,10 @@
 package com.example
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
+import android.os.Build
 import android.os.Bundle
 import androidx.core.content.ContextCompat
 import androidx.activity.ComponentActivity
@@ -31,6 +33,8 @@ import com.example.model.AspectRatioPreset
 import com.example.model.MediaKind
 import com.example.ui.components.AddAudioSheet
 import com.example.ui.components.ExportSheet
+import com.example.ui.components.PermissionRationaleKind
+import com.example.ui.components.UrduPermissionDialog
 import com.example.ui.screens.AiChatScreen
 import com.example.ui.screens.AiImageScreen
 import com.example.ui.screens.AiStudioScreen
@@ -49,6 +53,18 @@ import java.io.File
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // STEP 0: Install crash safety recorder so unexpected errors show on screen next launch
+        val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            runCatching {
+                getSharedPreferences("salman_crash_guard", Context.MODE_PRIVATE)
+                    .edit()
+                    .putString("last_crash_msg", throwable.localizedMessage ?: throwable::class.java.simpleName)
+                    .commit()
+            }
+            previousHandler?.uncaughtException(thread, throwable)
+        }
 
         // STEP 1: Configure Firebase App Check with launch intent before UI or ViewModels
         configureAppCheck(this, intent)
@@ -165,9 +181,13 @@ fun SalmanStudioApp(
     val videoPlayingPreviewId by videoGeneratorViewModel.voicePreviewPlayer.playingId.collectAsStateWithLifecycle()
     val videoIsGenerating by videoGeneratorViewModel.isGenerating.collectAsStateWithLifecycle()
     val videoElapsedSeconds by videoGeneratorViewModel.elapsedSeconds.collectAsStateWithLifecycle()
+    val videoProgressPercent by videoGeneratorViewModel.progressPercent.collectAsStateWithLifecycle()
     val videoStatusText by videoGeneratorViewModel.statusText.collectAsStateWithLifecycle()
     val videoErrorMessage by videoGeneratorViewModel.errorMessage.collectAsStateWithLifecycle()
     val videoResult by videoGeneratorViewModel.resultVideo.collectAsStateWithLifecycle()
+    val videoVoiceRetryMessage by videoGeneratorViewModel.voiceRetryMessage.collectAsStateWithLifecycle()
+    val videoIsRetryingVoice by videoGeneratorViewModel.isRetryingVoice.collectAsStateWithLifecycle()
+    val videoPendingDownload by videoGeneratorViewModel.pendingDownload.collectAsStateWithLifecycle()
     val videoActionMessage by videoGeneratorViewModel.actionMessage.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -220,6 +240,30 @@ fun SalmanStudioApp(
     }
 
     val context = androidx.compose.ui.platform.LocalContext.current
+    var showEditorMicRationale by remember { mutableStateOf(false) }
+    var showExportNotifRationale by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        val prefs = context.getSharedPreferences("salman_crash_guard", Context.MODE_PRIVATE)
+        val lastCrash = prefs.getString("last_crash_msg", null)
+        if (!lastCrash.isNullOrBlank()) {
+            prefs.edit().remove("last_crash_msg").apply()
+            snackbarHostState.showSnackbar("App recovered from an error: $lastCrash")
+        }
+    }
+
+    val autoEditPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 12)
+    ) { uris ->
+        if (uris.isNotEmpty()) viewModel.runInstantCapCutAutoEdit(uris)
+    }
+
+    val exportNotifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) {
+        viewModel.openExportSheet()
+    }
+
     val voiceOverMicPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -280,7 +324,22 @@ fun SalmanStudioApp(
                             },
                             onUndo = viewModel::undo,
                             onRedo = viewModel::redo,
-                            onOpenExport = viewModel::openExportSheet,
+                            onAutoEdit = {
+                                runCatching {
+                                    autoEditPickerLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                                    )
+                                }
+                            },
+                            onOpenExport = {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                                ) {
+                                    showExportNotifRationale = true
+                                } else {
+                                    viewModel.openExportSheet()
+                                }
+                            },
                             onTogglePlay = viewModel::togglePlayback,
                             onRewind = viewModel::rewindToStart,
                             onStepFrame = viewModel::stepFrame,
@@ -324,7 +383,7 @@ fun SalmanStudioApp(
                                     if (granted) {
                                         viewModel.startVoiceOverRecording()
                                     } else {
-                                        voiceOverMicPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                        showEditorMicRationale = true
                                     }
                                 }
                             },
@@ -463,9 +522,13 @@ fun SalmanStudioApp(
                         isPlayingVoicePreview = videoPlayingPreviewId == "voice_preview",
                         isGenerating = videoIsGenerating,
                         elapsedSeconds = videoElapsedSeconds,
+                        progressPercent = videoProgressPercent,
                         statusText = videoStatusText,
                         errorMessage = videoErrorMessage,
                         resultVideo = videoResult,
+                        voiceRetryMessage = videoVoiceRetryMessage,
+                        isRetryingVoice = videoIsRetryingVoice,
+                        pendingDownload = videoPendingDownload,
                         imageHistory = imageHistory,
                         onBack = viewModel::navigateBack,
                         onModeChange = videoGeneratorViewModel::setMode,
@@ -484,6 +547,8 @@ fun SalmanStudioApp(
                         onGenerate = videoGeneratorViewModel::generateVideo,
                         onCancel = videoGeneratorViewModel::cancelGeneration,
                         onRetry = videoGeneratorViewModel::makeAgain,
+                        onRetryVoiceOnly = videoGeneratorViewModel::retryVoiceOnly,
+                        onResumeDownload = videoGeneratorViewModel::resumePendingVideoDownload,
                         onSaveToGallery = videoGeneratorViewModel::saveResultToGallery,
                         onShare = videoGeneratorViewModel::shareResult,
                         onMakeAgain = videoGeneratorViewModel::makeAgain,
@@ -558,10 +623,41 @@ fun SalmanStudioApp(
             project = activeProject!!,
             exportState = exportState,
             onDismiss = viewModel::closeExportSheet,
+            onCancelExport = viewModel::cancelExport,
+            onSaveToGallery = viewModel::saveExportedToGallery,
             onExportMp4 = viewModel::exportMp4,
             onExportPng = viewModel::exportPngFrame,
             onExportSrt = viewModel::exportSrt,
             onExportJson = viewModel::exportProjectJson
+        )
+    }
+
+    if (showEditorMicRationale) {
+        UrduPermissionDialog(
+            kind = PermissionRationaleKind.MICROPHONE,
+            onAllow = {
+                showEditorMicRationale = false
+                voiceOverMicPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            },
+            onDismiss = { showEditorMicRationale = false }
+        )
+    }
+
+    if (showExportNotifRationale) {
+        UrduPermissionDialog(
+            kind = PermissionRationaleKind.NOTIFICATIONS,
+            onAllow = {
+                showExportNotifRationale = false
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    exportNotifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                } else {
+                    viewModel.openExportSheet()
+                }
+            },
+            onDismiss = {
+                showExportNotifRationale = false
+                viewModel.openExportSheet()
+            }
         )
     }
 }

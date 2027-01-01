@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -58,9 +59,7 @@ import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ai.ChatTtsPlayer
-import android.widget.MediaController
-import android.widget.VideoView
-import androidx.compose.ui.viewinterop.AndroidView
+import com.example.ui.components.SurfaceSafeVideoPlayer
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.ai.PreparedVideoAttachment
@@ -103,6 +102,8 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import java.io.File
 import com.example.data.AiChatMessage
+import com.example.ui.components.PermissionRationaleKind
+import com.example.ui.components.UrduPermissionDialog
 import com.example.data.AiChatSession
 import com.example.ui.theme.InterFontFamily
 import com.example.ui.theme.SpaceGroteskFontFamily
@@ -172,6 +173,7 @@ fun AiChatScreen(
     val context = LocalContext.current
     var inputText by remember { mutableStateOf("") }
     var showHistorySheet by remember { mutableStateOf(false) }
+    var showMicRationale by remember { mutableStateOf(false) }
     var copiedMessageId by remember { mutableStateOf<String?>(null) }
     var playingVideoPath by remember { mutableStateOf<String?>(null) }
     val ttsPlayer = remember(context) { ChatTtsPlayer(context) }
@@ -707,8 +709,15 @@ fun AiChatScreen(
             OutlinedTextField(
                 value = inputText,
                 onValueChange = { inputText = it },
-                placeholder = { Text("Urdu / Roman / English likhein...") },
-                maxLines = 4,
+                placeholder = {
+                    Text(
+                        "Urdu / Roman / English likhein...",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                singleLine = true,
+                maxLines = 1,
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = StudioNeon,
                     unfocusedBorderColor = StudioBorder,
@@ -720,9 +729,10 @@ fun AiChatScreen(
                 textStyle = MaterialTheme.typography.bodyMedium.copy(
                     fontFamily = if (containsUrduOrArabic(inputText)) UrduArabicFontFamily else InterFontFamily
                 ),
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .weight(1f)
+                    .heightIn(min = 48.dp, max = 56.dp)
                     .testTag("ai_chat_input")
             )
 
@@ -752,7 +762,7 @@ fun AiChatScreen(
                             if (granted) {
                                 onToggleVoiceRecording()
                             } else {
-                                recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                showMicRationale = true
                             }
                         }
                     }
@@ -890,6 +900,16 @@ fun AiChatScreen(
             }
         }
     }
+    if (showMicRationale) {
+        UrduPermissionDialog(
+            kind = PermissionRationaleKind.MICROPHONE,
+            onAllow = {
+                showMicRationale = false
+                recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            },
+            onDismiss = { showMicRationale = false }
+        )
+    }
     playingVideoPath?.let { path ->
         val file = File(path)
         if (file.exists()) {
@@ -904,19 +924,10 @@ fun AiChatScreen(
                         .statusBarsPadding()
                         .navigationBarsPadding()
                 ) {
-                    AndroidView(
-                        factory = { ctx ->
-                            VideoView(ctx).apply {
-                                val controller = MediaController(ctx)
-                                controller.setAnchorView(this)
-                                setMediaController(controller)
-                                setVideoURI(Uri.fromFile(file))
-                                setOnPreparedListener { mp ->
-                                    mp.isLooping = false
-                                    start()
-                                }
-                            }
-                        },
+                    SurfaceSafeVideoPlayer(
+                        file = file,
+                        isLooping = false,
+                        autoPlay = true,
                         modifier = Modifier
                             .fillMaxWidth()
                             .align(Alignment.Center)

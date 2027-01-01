@@ -300,59 +300,83 @@ object GeminiTtsClient {
         text: String,
         language: VoiceLanguage,
         outputFile: File
-    ): Boolean = withTimeoutOrNull(25_000L) {
-        suspendCancellableCoroutine { cont ->
-            var engine: TextToSpeech? = null
-            val utteranceId = "tts_${UUID.randomUUID()}"
-            cont.invokeOnCancellation {
-                runCatching {
-                    engine?.stop()
-                    engine?.shutdown()
+    ): Boolean = withTimeoutOrNull(30_000L) {
+        withContext(Dispatchers.Main) {
+            suspendCancellableCoroutine { cont ->
+                var engine: TextToSpeech? = null
+                val utteranceId = "tts_${UUID.randomUUID()}"
+                cont.invokeOnCancellation {
+                    runCatching {
+                        engine?.stop()
+                        engine?.shutdown()
+                    }
                 }
-            }
-            engine = TextToSpeech(context.applicationContext) { status ->
-                if (status != TextToSpeech.SUCCESS) {
+                try {
+                    engine = TextToSpeech(context.applicationContext) { status ->
+                        if (status != TextToSpeech.SUCCESS) {
+                            Log.w(TAG, "Android TTS init failed with status=$status")
+                            runCatching { engine?.shutdown() }
+                            if (cont.isActive) cont.resume(false)
+                            return@TextToSpeech
+                        }
+                        val tts = engine ?: run {
+                            if (cont.isActive) cont.resume(false)
+                            return@TextToSpeech
+                        }
+                        val preferredLocale = when {
+                            language == VoiceLanguage.URDU || containsUrduOrArabic(text) -> Locale.forLanguageTag("ur-PK")
+                            language == VoiceLanguage.HINDI -> Locale.forLanguageTag("hi-IN")
+                            else -> Locale.US
+                        }
+                        val fallbacks = listOf(
+                            preferredLocale,
+                            Locale.forLanguageTag("ur-IN"),
+                            Locale.forLanguageTag("hi-IN"),
+                            Locale.US,
+                            Locale.getDefault()
+                        ).distinct()
+                        val chosen = fallbacks.firstOrNull {
+                            runCatching { tts.isLanguageAvailable(it) >= TextToSpeech.LANG_AVAILABLE }.getOrDefault(false)
+                        } ?: Locale.US
+                        val langResult = runCatching { tts.setLanguage(chosen) }.getOrDefault(TextToSpeech.LANG_MISSING_DATA)
+                        if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
+                            Log.w(TAG, "Android TTS locale $chosen missing/unsupported ($langResult), falling back to en-US")
+                            runCatching { tts.setLanguage(Locale.US) }
+                        }
+                        runCatching { tts.setSpeechRate(0.95f) }
+                        tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                            override fun onStart(id: String?) = Unit
+                            override fun onDone(id: String?) {
+                                runCatching { tts.shutdown() }
+                                val ok = outputFile.exists() && outputFile.length() > 44L
+                                if (cont.isActive) cont.resume(ok)
+                            }
+
+                            @Deprecated("Deprecated in Java")
+                            override fun onError(id: String?) {
+                                runCatching { tts.shutdown() }
+                                if (cont.isActive) cont.resume(false)
+                            }
+
+                            override fun onError(id: String?, errorCode: Int) {
+                                Log.w(TAG, "Android TTS synthesis errorCode=$errorCode")
+                                runCatching { tts.shutdown() }
+                                if (cont.isActive) cont.resume(false)
+                            }
+                        })
+                        runCatching { if (outputFile.exists()) outputFile.delete() }
+                        val res = runCatching {
+                            tts.synthesizeToFile(text.take(3000), Bundle(), outputFile, utteranceId)
+                        }.getOrDefault(TextToSpeech.ERROR)
+                        if (res != TextToSpeech.SUCCESS) {
+                            Log.w(TAG, "Android TTS synthesizeToFile returned $res")
+                            runCatching { tts.shutdown() }
+                            if (cont.isActive) cont.resume(false)
+                        }
+                    }
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Android TTS exception: ${t.message}")
                     runCatching { engine?.shutdown() }
-                    if (cont.isActive) cont.resume(false)
-                    return@TextToSpeech
-                }
-                val tts = engine ?: run {
-                    if (cont.isActive) cont.resume(false)
-                    return@TextToSpeech
-                }
-                val preferredLocale = when {
-                    language == VoiceLanguage.URDU || containsUrduOrArabic(text) -> Locale.forLanguageTag("ur-PK")
-                    language == VoiceLanguage.HINDI -> Locale.forLanguageTag("hi-IN")
-                    else -> Locale.US
-                }
-                val fallbacks = listOf(preferredLocale, Locale.forLanguageTag("hi-IN"), Locale.US)
-                val chosen = fallbacks.firstOrNull {
-                    runCatching { tts.isLanguageAvailable(it) >= TextToSpeech.LANG_AVAILABLE }.getOrDefault(false)
-                } ?: Locale.US
-                runCatching { tts.language = chosen }
-                tts.setSpeechRate(0.95f)
-                tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                    override fun onStart(id: String?) = Unit
-                    override fun onDone(id: String?) {
-                        runCatching { tts.shutdown() }
-                        if (cont.isActive) cont.resume(outputFile.exists() && outputFile.length() > 44L)
-                    }
-
-                    @Deprecated("Deprecated in Java")
-                    override fun onError(id: String?) {
-                        runCatching { tts.shutdown() }
-                        if (cont.isActive) cont.resume(false)
-                    }
-
-                    override fun onError(id: String?, errorCode: Int) {
-                        runCatching { tts.shutdown() }
-                        if (cont.isActive) cont.resume(false)
-                    }
-                })
-                runCatching { if (outputFile.exists()) outputFile.delete() }
-                val res = tts.synthesizeToFile(text.take(3000), Bundle(), outputFile, utteranceId)
-                if (res != TextToSpeech.SUCCESS) {
-                    runCatching { tts.shutdown() }
                     if (cont.isActive) cont.resume(false)
                 }
             }

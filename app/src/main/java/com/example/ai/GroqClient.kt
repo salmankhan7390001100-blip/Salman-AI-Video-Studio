@@ -42,8 +42,8 @@ object GroqClient {
 
     const val GROQ_WHISPER_MODEL = "whisper-large-v3-turbo"
 
-    private const val CONNECT_TIMEOUT_MS = 15_000
-    private const val READ_TIMEOUT_CHAT_MS = 60_000
+    private const val CONNECT_TIMEOUT_MS = 10_000
+    private const val READ_TIMEOUT_CHAT_MS = 20_000
     private const val READ_TIMEOUT_AUDIO_MS = 60_000
 
     private const val SYSTEM_INSTRUCTION =
