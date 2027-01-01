@@ -3,21 +3,21 @@ package com.example.ui.theme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
-import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
-private val StudioLightColorScheme = lightColorScheme(
-    primary = StudioNeon,
+private val StudioDarkColorScheme = darkColorScheme(
+    primary = StudioPurpleStart,
     onPrimary = StudioOnPrimary,
-    primaryContainer = Color(0xFFD6F1FA),
-    onPrimaryContainer = Color(0xFF004C66),
-    secondary = StudioAccent,
+    primaryContainer = Color(0xFF2E1A5E),
+    onPrimaryContainer = Color(0xFFE9D5FF),
+    secondary = StudioPurpleEnd,
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFFDBEAFE),
-    onSecondaryContainer = Color(0xFF1E3A8A),
-    tertiary = TrackTextColor,
+    secondaryContainer = Color(0xFF3B1D6E),
+    onSecondaryContainer = Color(0xFFF3E8FF),
+    tertiary = TrackOverlayColor,
     onTertiary = Color.White,
     background = StudioBg,
     onBackground = StudioTextPrimary,
@@ -25,17 +25,17 @@ private val StudioLightColorScheme = lightColorScheme(
     onSurface = StudioTextPrimary,
     surfaceVariant = StudioSurface,
     onSurfaceVariant = StudioTextSecondary,
-    surfaceContainerLowest = StudioBg,
+    surfaceContainerLowest = Color(0xFF0A0A12),
     surfaceContainerLow = StudioPanel,
     surfaceContainer = StudioSurface,
     surfaceContainerHigh = StudioSurfaceElevated,
-    surfaceContainerHighest = Color(0xFFE5E5E5),
+    surfaceContainerHighest = Color(0xFF313152),
     outline = StudioBorder,
-    outlineVariant = Color(0xFFEAEAEA),
+    outlineVariant = Color(0xFF252540),
     error = StudioError,
     onError = Color.White,
-    errorContainer = Color(0xFFFEE2E2),
-    onErrorContainer = Color(0xFF7F1D1D)
+    errorContainer = Color(0xFF45121A),
+    onErrorContainer = Color(0xFFFECACA)
 )
 
 private val StudioShapes = Shapes(
@@ -49,7 +49,7 @@ private val StudioShapes = Shapes(
 @Composable
 fun SalmanStudioTheme(content: @Composable () -> Unit) {
     MaterialTheme(
-        colorScheme = StudioLightColorScheme,
+        colorScheme = StudioDarkColorScheme,
         typography = StudioTypography,
         shapes = StudioShapes,
         content = content

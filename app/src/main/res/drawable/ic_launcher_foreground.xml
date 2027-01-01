@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/ic_salman_logo_fg_1798209163186"
+        android:drawable="@drawable/img_salman_logo_1798800463728"
         android:gravity="center" />
 </layer-list>

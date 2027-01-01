@@ -638,7 +638,7 @@ private fun TimelineClipBlock(
                             modifier = Modifier
                                 .width(0.5.dp)
                                 .fillMaxHeight()
-                                .background(Color(0x88FFFFFF))
+                                .background(Color(0x880F0F1A))
                         )
                     }
                 }
@@ -650,7 +650,7 @@ private fun TimelineClipBlock(
                     .height(17.dp)
                     .background(
                         Brush.verticalGradient(
-                            listOf(Color(0xE6FFFFFF), Color.Transparent)
+                            listOf(Color(0xE60F0F1A), Color.Transparent)
                         )
                     )
             )
@@ -692,7 +692,7 @@ private fun TimelineClipBlock(
                 .align(Alignment.BottomEnd)
                 .padding(horizontal = 3.dp, vertical = 2.dp)
                 .clip(RoundedCornerShape(3.dp))
-                .background(if (isVisualClip && filmstripFrames.isNotEmpty()) Color(0xE6FFFFFF) else Color.Transparent)
+                .background(if (isVisualClip && filmstripFrames.isNotEmpty()) Color(0xCC0F0F1A) else Color.Transparent)
                 .padding(horizontal = 2.dp)
         ) {
             Text(

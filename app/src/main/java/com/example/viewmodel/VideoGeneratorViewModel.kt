@@ -6,16 +6,22 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.AiKeyStore
 import com.example.ai.AiResult
+import com.example.ai.GeminiTtsClient
 import com.example.ai.GeneratedVideoResult
 import com.example.ai.ImageLoadResult
 import com.example.ai.ImageUploadHelper
 import com.example.ai.SharedVideoService
+import com.example.ai.StudioVoice
 import com.example.ai.VideoAspectRatio
 import com.example.ai.VideoGenerationMode
 import com.example.ai.VideoTrimmer
+import com.example.ai.VoiceLanguage
+import com.example.ai.WavPreviewPlayer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -24,10 +30,12 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.UUID
 
 class VideoGeneratorViewModel(application: Application) : AndroidViewModel(application) {
 
     private val keyStore = AiKeyStore(application)
+    val voicePreviewPlayer = WavPreviewPlayer()
 
     private val _mode = MutableStateFlow(VideoGenerationMode.TEXT_TO_VIDEO)
     val mode: StateFlow<VideoGenerationMode> = _mode.asStateFlow()
@@ -46,6 +54,24 @@ class VideoGeneratorViewModel(application: Application) : AndroidViewModel(appli
 
     private val _durationSec = MutableStateFlow(DEFAULT_DURATION_SEC)
     val durationSec: StateFlow<Int> = _durationSec.asStateFlow()
+
+    private val _fastMode = MutableStateFlow(true)
+    val fastMode: StateFlow<Boolean> = _fastMode.asStateFlow()
+
+    private val _autoVoiceEnabled = MutableStateFlow(false)
+    val autoVoiceEnabled: StateFlow<Boolean> = _autoVoiceEnabled.asStateFlow()
+
+    private val _dialogueText = MutableStateFlow("")
+    val dialogueText: StateFlow<String> = _dialogueText.asStateFlow()
+
+    private val _selectedVoice = MutableStateFlow(StudioVoice.AOEDE)
+    val selectedVoice: StateFlow<StudioVoice> = _selectedVoice.asStateFlow()
+
+    private val _voiceLanguage = MutableStateFlow(VoiceLanguage.URDU)
+    val voiceLanguage: StateFlow<VoiceLanguage> = _voiceLanguage.asStateFlow()
+
+    private val _isPreviewingVoice = MutableStateFlow(false)
+    val isPreviewingVoice: StateFlow<Boolean> = _isPreviewingVoice.asStateFlow()
 
     private val _isGenerating = MutableStateFlow(false)
     val isGenerating: StateFlow<Boolean> = _isGenerating.asStateFlow()
@@ -67,6 +93,7 @@ class VideoGeneratorViewModel(application: Application) : AndroidViewModel(appli
 
     private var generationJob: Job? = null
     private var timerJob: Job? = null
+    private var previewFile: File? = null
 
     fun setMode(newMode: VideoGenerationMode) {
         _mode.value = newMode
@@ -85,6 +112,26 @@ class VideoGeneratorViewModel(application: Application) : AndroidViewModel(appli
         _durationSec.value = seconds.coerceIn(MIN_DURATION_SEC, MAX_DURATION_SEC)
     }
 
+    fun setFastMode(enabled: Boolean) {
+        _fastMode.value = enabled
+    }
+
+    fun setAutoVoiceEnabled(enabled: Boolean) {
+        _autoVoiceEnabled.value = enabled
+    }
+
+    fun setDialogueText(text: String) {
+        _dialogueText.value = text
+    }
+
+    fun setSelectedVoice(voice: StudioVoice) {
+        _selectedVoice.value = voice
+    }
+
+    fun setVoiceLanguage(language: VoiceLanguage) {
+        _voiceLanguage.value = language
+    }
+
     fun clearInputImage() {
         _inputImagePath.value = null
     }
@@ -95,6 +142,52 @@ class VideoGeneratorViewModel(application: Application) : AndroidViewModel(appli
 
     fun clearError() {
         _errorMessage.value = null
+    }
+
+    fun previewVoice() {
+        if (voicePreviewPlayer.playingId.value == "voice_preview") {
+            voicePreviewPlayer.stop()
+            return
+        }
+        if (_isPreviewingVoice.value) return
+        val sampleText = _dialogueText.value.trim().ifBlank {
+            when (_voiceLanguage.value) {
+                VoiceLanguage.URDU -> "السلام علیکم! سلمان اے آئی ویڈیو اسٹوڈیو میں خوش آمدید۔"
+                VoiceLanguage.HINDI -> "नमस्ते! सलमान एआई वीडियो स्टूडियो में आपका स्वागत है।"
+                VoiceLanguage.ENGLISH -> "Welcome to Salman AI Video Studio. Your voice preview is ready."
+            }
+        }
+        val keys = keyStore.loadKeys()
+        val chosenVoice = _selectedVoice.value
+        val chosenLang = _voiceLanguage.value
+
+        viewModelScope.launch {
+            _isPreviewingVoice.value = true
+            try {
+                val out = File(getApplication<Application>().cacheDir, "tts_preview_${UUID.randomUUID()}.wav")
+                val res = GeminiTtsClient.synthesizeToWav(
+                    context = getApplication(),
+                    geminiApiKey = keys.geminiApiKey,
+                    scriptText = sampleText,
+                    defaultVoice = chosenVoice,
+                    language = chosenLang,
+                    outputFile = out
+                )
+                when (res) {
+                    is AiResult.Success -> {
+                        previewFile?.let { runCatching { it.delete() } }
+                        previewFile = res.data.first
+                        _actionMessage.value = "Playing preview (${res.data.second})"
+                        voicePreviewPlayer.togglePlay("voice_preview", res.data.first)
+                    }
+                    is AiResult.Error -> {
+                        _actionMessage.value = res.message
+                    }
+                }
+            } finally {
+                _isPreviewingVoice.value = false
+            }
+        }
     }
 
     fun attachGalleryImage(uri: Uri) {
@@ -151,16 +244,24 @@ class VideoGeneratorViewModel(application: Application) : AndroidViewModel(appli
 
         val targetRatio = _aspectRatio.value
         val targetSec = _durationSec.value.coerceIn(MIN_DURATION_SEC, MAX_DURATION_SEC)
+        val isFast = _fastMode.value
+        val wantVoice = _autoVoiceEnabled.value
+        val rawDialogue = _dialogueText.value.trim()
+        val chosenVoice = _selectedVoice.value
+        val chosenLang = _voiceLanguage.value
+        val wantLogoWatermark = keyStore.isLogoWatermarkEnabled()
+        val savedKeys = keyStore.loadKeys()
         val inputFile = if (currentMode == VideoGenerationMode.IMAGE_TO_VIDEO && !currentImagePath.isNullOrBlank()) {
             File(currentImagePath).takeIf { it.exists() }
         } else null
 
         generationJob?.cancel()
         timerJob?.cancel()
+        voicePreviewPlayer.stop()
 
         _isGenerating.value = true
         _elapsedSeconds.value = 0
-        _statusText.value = SharedVideoService.URDU_STATUS_GENERATING
+        _statusText.value = if (isFast) "Fast Mode: starting video + voice..." else SharedVideoService.URDU_STATUS_GENERATING
         _errorMessage.value = null
         _resultVideo.value = null
 
@@ -175,23 +276,102 @@ class VideoGeneratorViewModel(application: Application) : AndroidViewModel(appli
 
         generationJob = viewModelScope.launch {
             try {
-                val res = SharedVideoService.generateVideo(
-                    context = getApplication(),
-                    keyStore = keyStore,
-                    mode = currentMode,
-                    userPrompt = currentPrompt,
-                    ratio = targetRatio,
-                    durationSec = targetSec,
-                    inputImageFile = inputFile,
-                    onProgress = { progressText -> _statusText.value = progressText }
-                )
-                when (res) {
-                    is AiResult.Success -> {
-                        _resultVideo.value = res.data
-                        _errorMessage.value = null
+                val context = getApplication<Application>()
+                val parallelOutcome = coroutineScope {
+                    val videoDeferred = async {
+                        SharedVideoService.generateVideo(
+                            context = context,
+                            keyStore = keyStore,
+                            mode = currentMode,
+                            userPrompt = currentPrompt,
+                            ratio = targetRatio,
+                            durationSec = targetSec,
+                            inputImageFile = inputFile,
+                            fastMode = isFast,
+                            onProgress = { progressText -> _statusText.value = progressText }
+                        )
                     }
+
+                    val voiceDeferred = if (wantVoice) {
+                        async {
+                            val scriptToSpeak = if (rawDialogue.isNotEmpty()) {
+                                rawDialogue
+                            } else {
+                                _statusText.value = "Writing Urdu script + generating video..."
+                                val aiScript = SharedVideoService.generateQuickUrduScript(
+                                    context = context,
+                                    keys = savedKeys,
+                                    videoPrompt = currentPrompt,
+                                    durationSec = targetSec
+                                ).ifBlank { currentPrompt }
+                                _dialogueText.value = aiScript
+                                aiScript
+                            }
+                            val wavOut = File(context.cacheDir, "voice_${UUID.randomUUID()}.wav")
+                            val ttsRes = GeminiTtsClient.synthesizeToWav(
+                                context = context,
+                                geminiApiKey = savedKeys.geminiApiKey,
+                                scriptText = scriptToSpeak,
+                                defaultVoice = chosenVoice,
+                                language = chosenLang,
+                                outputFile = wavOut
+                            )
+                            Triple(scriptToSpeak, ttsRes, wavOut)
+                        }
+                    } else null
+
+                    videoDeferred.await() to voiceDeferred?.await()
+                }
+
+                val (videoRes, voiceTriple) = parallelOutcome
+                when (videoRes) {
                     is AiResult.Error -> {
-                        _errorMessage.value = res.message.ifBlank { SharedVideoService.URDU_ERROR_FAILED }
+                        voiceTriple?.third?.let { runCatching { it.delete() } }
+                        _errorMessage.value = videoRes.message.ifBlank { SharedVideoService.URDU_ERROR_FAILED }
+                    }
+                    is AiResult.Success -> {
+                        val baseVideo = videoRes.data
+                        val scriptUsed = voiceTriple?.first.orEmpty()
+                        val ttsRes = voiceTriple?.second
+                        val voiceWav = if (ttsRes is AiResult.Success) ttsRes.data.first else null
+                        val voiceSource = if (ttsRes is AiResult.Success) ttsRes.data.second else ""
+
+                        if (wantVoice && voiceWav == null) {
+                            val ttsErr = (ttsRes as? AiResult.Error)?.message ?: "Voice generation failed"
+                            _errorMessage.value = "Voice failed — video not saved silently: $ttsErr"
+                            return@launch
+                        }
+
+                        if (wantVoice || wantLogoWatermark) {
+                            val mergedOut = File(baseVideo.file.parentFile, "final_${baseVideo.fileName}")
+                            val mergeRes = VideoTrimmer.mergeVoiceAndLogoSinglePass(
+                                context = context,
+                                videoFile = baseVideo.file,
+                                voiceWavFile = voiceWav,
+                                targetDurationSec = baseVideo.durationSec,
+                                addLogoWatermark = wantLogoWatermark,
+                                outputFile = mergedOut,
+                                onProgress = { _statusText.value = it }
+                            )
+                            voiceWav?.let { runCatching { it.delete() } }
+                            when (mergeRes) {
+                                is AiResult.Success -> {
+                                    val finalFile = mergeRes.data
+                                    val verifiedAudio = VideoTrimmer.hasAudioTrack(finalFile)
+                                    _resultVideo.value = baseVideo.copy(
+                                        file = finalFile,
+                                        hasVoiceAudio = verifiedAudio,
+                                        voiceSource = voiceSource,
+                                        scriptUsed = scriptUsed
+                                    )
+                                }
+                                is AiResult.Error -> {
+                                    _errorMessage.value = mergeRes.message
+                                }
+                            }
+                        } else {
+                            _resultVideo.value = baseVideo
+                        }
                     }
                 }
             } catch (ce: CancellationException) {
@@ -250,6 +430,8 @@ class VideoGeneratorViewModel(application: Application) : AndroidViewModel(appli
 
     override fun onCleared() {
         cancelGeneration()
+        voicePreviewPlayer.stop()
+        previewFile?.let { runCatching { it.delete() } }
         super.onCleared()
     }
 

@@ -671,7 +671,7 @@ fun PreviewStage(
                         .align(Alignment.TopStart)
                         .padding(8.dp)
                         .clip(RoundedCornerShape(6.dp))
-                        .background(Color(0xE6FFFFFF))
+                        .background(Color(0xD90F0F1A))
                         .border(1.dp, StudioNeon.copy(alpha = 0.8f), RoundedCornerShape(6.dp))
                         .padding(horizontal = 6.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -791,7 +791,7 @@ fun PreviewStage(
                         .align(Alignment.Center)
                         .padding(16.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xF2FFFFFF))
+                        .background(Color(0xE60F0F1A))
                         .border(1.dp, StudioError.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
                         .padding(14.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -880,6 +880,7 @@ private fun LiveImageOrCardLayer(
         else -> 0f
     }
     val transSlideY = if (clip.transitionIn == TransitionType.SLIDE_UP) (1f - transProgress) * stageHeightPx else 0f
+    val transZoomScale = if (clip.transitionIn == TransitionType.ZOOM) 1.32f - 0.32f * transProgress else 1f
 
     val maskShape: Shape = when (clip.mask.shape) {
         MaskShape.NONE -> RectangleShape
@@ -910,8 +911,8 @@ private fun LiveImageOrCardLayer(
                     translationX = kfX * stageWidthPx * 0.5f + shakeX + glitchShift + transSlideX
                     translationY = kfY * stageHeightPx * 0.5f + transSlideY
                     rotationZ = kfRot
-                    scaleX = kfScale * effectScale * (if (clip.transform.flipH) -1f else 1f)
-                    scaleY = kfScale * effectScale * (if (clip.transform.flipV) -1f else 1f)
+                    scaleX = kfScale * effectScale * transZoomScale * (if (clip.transform.flipH) -1f else 1f)
+                    scaleY = kfScale * effectScale * transZoomScale * (if (clip.transform.flipV) -1f else 1f)
                     alpha = (kfOpacity * fadeAlpha * transAlpha).coerceIn(0f, 1f)
                 }
                 .then(if (blurDp > 0.4f) Modifier.blur(blurDp.dp) else Modifier)

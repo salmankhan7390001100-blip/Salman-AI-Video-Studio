@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Salman AI Studio"
+rootProject.name = "Salman AI Video Studio"
 
 include(":app")

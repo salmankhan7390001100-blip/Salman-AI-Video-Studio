@@ -47,8 +47,10 @@ import androidx.compose.material.icons.rounded.MovieCreation
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -60,6 +62,8 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -87,8 +91,10 @@ import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
 import com.example.ai.GeneratedVideoResult
 import com.example.ai.SharedVideoService
+import com.example.ai.StudioVoice
 import com.example.ai.VideoAspectRatio
 import com.example.ai.VideoGenerationMode
+import com.example.ai.VoiceLanguage
 import com.example.data.AiGeneratedImageRecord
 import com.example.ui.components.NeonActionButton
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -124,6 +130,13 @@ fun AiVideoGeneratorScreen(
     isPreparingImage: Boolean,
     aspectRatio: VideoAspectRatio,
     durationSec: Int,
+    fastMode: Boolean = true,
+    autoVoiceEnabled: Boolean = false,
+    dialogueText: String = "",
+    selectedVoice: StudioVoice = StudioVoice.AOEDE,
+    voiceLanguage: VoiceLanguage = VoiceLanguage.URDU,
+    isPreviewingVoice: Boolean = false,
+    isPlayingVoicePreview: Boolean = false,
     isGenerating: Boolean,
     elapsedSeconds: Int,
     statusText: String,
@@ -138,6 +151,12 @@ fun AiVideoGeneratorScreen(
     onClearInputImage: () -> Unit,
     onSelectRatio: (VideoAspectRatio) -> Unit,
     onSelectDuration: (Int) -> Unit,
+    onToggleFastMode: (Boolean) -> Unit = {},
+    onToggleAutoVoice: (Boolean) -> Unit = {},
+    onDialogueChange: (String) -> Unit = {},
+    onSelectVoice: (StudioVoice) -> Unit = {},
+    onSelectVoiceLanguage: (VoiceLanguage) -> Unit = {},
+    onPreviewVoice: () -> Unit = {},
     onGenerate: () -> Unit,
     onCancel: () -> Unit,
     onRetry: () -> Unit,
@@ -660,11 +679,207 @@ fun AiVideoGeneratorScreen(
                     }
                 }
 
+                // Fast Mode + Auto Voice & Script Card (Phase 4)
+                item {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(StudioPanel)
+                            .border(1.dp, StudioBorder, RoundedCornerShape(16.dp))
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Fast Mode (تیز رفتار)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = StudioTextPrimary
+                                )
+                                Text(
+                                    text = "Races top free engines • 3s poll • no provider watermark",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = StudioTextSecondary
+                                )
+                            }
+                            Switch(
+                                checked = fastMode,
+                                onCheckedChange = onToggleFastMode,
+                                enabled = !isGenerating,
+                                colors = SwitchDefaults.colors(checkedThumbColor = StudioNeon),
+                                modifier = Modifier.testTag("video_fast_mode_switch")
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Auto Voice + Urdu Script (آواز)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = StudioTextPrimary
+                                )
+                                Text(
+                                    text = "Generates voice & script in parallel, merges with video",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = StudioTextSecondary
+                                )
+                            }
+                            Switch(
+                                checked = autoVoiceEnabled,
+                                onCheckedChange = onToggleAutoVoice,
+                                enabled = !isGenerating,
+                                colors = SwitchDefaults.colors(checkedThumbColor = StudioNeon),
+                                modifier = Modifier.testTag("video_auto_voice_switch")
+                            )
+                        }
+
+                        AnimatedVisibility(visible = autoVoiceEnabled) {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text(
+                                    text = "Language",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = StudioTextSecondary
+                                )
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    items(VoiceLanguage.entries) { lang ->
+                                        val selected = voiceLanguage == lang
+                                        Surface(
+                                            color = if (selected) StudioNeon else StudioBg,
+                                            shape = RoundedCornerShape(10.dp),
+                                            border = BorderStroke(1.dp, if (selected) StudioNeon else StudioBorder),
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .height(48.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .clickable(enabled = !isGenerating) { onSelectVoiceLanguage(lang) }
+                                        ) {
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier.padding(horizontal = 12.dp)
+                                            ) {
+                                                Text(
+                                                    text = lang.label,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = if (selected) StudioOnPrimary else StudioTextPrimary
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Text(
+                                    text = "Character Voice",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = StudioTextSecondary
+                                )
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    items(StudioVoice.entries) { voice ->
+                                        val selected = selectedVoice == voice
+                                        Surface(
+                                            color = if (selected) StudioAccent else StudioBg,
+                                            shape = RoundedCornerShape(10.dp),
+                                            border = BorderStroke(1.dp, if (selected) StudioNeon else StudioBorder),
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .height(48.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .clickable(enabled = !isGenerating) { onSelectVoice(voice) }
+                                        ) {
+                                            Column(
+                                                verticalArrangement = Arrangement.Center,
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                modifier = Modifier.padding(horizontal = 12.dp)
+                                            ) {
+                                                Text(
+                                                    text = voice.label,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (selected) StudioOnPrimary else StudioTextPrimary
+                                                )
+                                                Text(
+                                                    text = voice.characterHint,
+                                                    fontSize = 10.sp,
+                                                    color = if (selected) StudioOnPrimary.copy(alpha = 0.85f) else StudioTextMuted
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                OutlinedTextField(
+                                    value = dialogueText,
+                                    onValueChange = onDialogueChange,
+                                    label = { Text("Dialogue (empty = AI writes Urdu script)") },
+                                    placeholder = { Text("Rabbit: السلام علیکم!\nCat: کیا حال ہے؟", color = StudioTextMuted) },
+                                    minLines = 2,
+                                    maxLines = 4,
+                                    enabled = !isGenerating,
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedContainerColor = StudioBg,
+                                        unfocusedContainerColor = StudioBg,
+                                        focusedBorderColor = StudioNeon,
+                                        unfocusedBorderColor = StudioBorder,
+                                        focusedTextColor = StudioTextPrimary,
+                                        unfocusedTextColor = StudioTextPrimary
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("video_dialogue_input")
+                                )
+
+                                OutlinedButton(
+                                    onClick = onPreviewVoice,
+                                    enabled = !isGenerating && !isPreviewingVoice,
+                                    border = BorderStroke(1.dp, StudioNeon),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("video_preview_voice_button")
+                                ) {
+                                    if (isPreviewingVoice) {
+                                        CircularProgressIndicator(
+                                            color = StudioNeon,
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text("Preparing Voice...", color = StudioNeon)
+                                    } else {
+                                        Icon(
+                                            imageVector = if (isPlayingVoicePreview) Icons.Rounded.Stop else Icons.AutoMirrored.Rounded.VolumeUp,
+                                            contentDescription = null,
+                                            tint = if (isPlayingVoicePreview) StudioError else StudioNeon,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = if (isPlayingVoicePreview) "Stop Preview" else "Listen Voice Preview (سنیں)",
+                                            color = if (isPlayingVoicePreview) StudioError else StudioNeon
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Generate / Progress / Cancel Controls
                 item {
                     if (!isGenerating) {
                         NeonActionButton(
-                            text = "Generate ${durationSec}s Video",
+                            text = if (autoVoiceEnabled) "Generate ${durationSec}s Video + Voice" else "Generate ${durationSec}s Video",
                             icon = Icons.Rounded.AutoAwesome,
                             onClick = onGenerate,
                             modifier = Modifier
@@ -923,6 +1138,13 @@ private fun ResultVideoCard(
                     fontWeight = FontWeight.SemiBold,
                     color = StudioSuccess,
                     modifier = Modifier.testTag("video_result_provider")
+                )
+            }
+            if (result.hasVoiceAudio && result.voiceSource.isNotBlank()) {
+                Text(
+                    text = "Audio verified • ${result.voiceSource}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = StudioNeon
                 )
             }
             Text(

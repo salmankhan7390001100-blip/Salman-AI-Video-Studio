@@ -32,24 +32,62 @@ import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.example.R
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.SpaceGroteskFontFamily
 import com.example.ui.theme.StudioAccent
 import com.example.ui.theme.StudioBorder
 import com.example.ui.theme.StudioNeon
 import com.example.ui.theme.StudioOnPrimary
+import com.example.ui.theme.StudioPurpleEnd
+import com.example.ui.theme.StudioPurpleStart
 import com.example.ui.theme.StudioSurface
 import com.example.ui.theme.StudioTextPrimary
 import com.example.ui.theme.StudioTextSecondary
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
+
+/** Brand S+Play logo mark used in header, splash screen, and video watermarks. */
+@Composable
+fun SalmanLogoMark(
+    size: Dp = 40.dp,
+    cornerRadius: Dp = 12.dp,
+    modifier: Modifier = Modifier
+) {
+    val previewPainter = if (LocalInspectionMode.current) painterResource(R.drawable.img_salman_logo_1798800463728) else null
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(RoundedCornerShape(cornerRadius))
+            .border(
+                width = 1.dp,
+                brush = Brush.linearGradient(listOf(StudioPurpleStart, StudioPurpleEnd)),
+                shape = RoundedCornerShape(cornerRadius)
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        AsyncImage(
+            model = R.drawable.img_salman_logo_1798800463728,
+            contentDescription = "Salman AI Video Studio Logo",
+            placeholder = previewPainter,
+            error = previewPainter,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.matchParentSize()
+        )
+    }
+}
 
 /** Brand STV badge used in headers, splash hero, and watermark overlays. */
 @Composable
@@ -90,7 +128,7 @@ fun NeonActionButton(
     enabled: Boolean = true
 ) {
     val bgBrush = if (enabled) {
-        Brush.horizontalGradient(listOf(StudioNeon, StudioAccent))
+        Brush.horizontalGradient(listOf(StudioPurpleStart, StudioPurpleEnd))
     } else {
         Brush.horizontalGradient(listOf(StudioSurface, StudioSurface))
     }

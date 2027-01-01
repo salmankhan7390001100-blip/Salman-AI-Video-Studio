@@ -55,6 +55,9 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ai.ChatTtsPlayer
 import android.widget.MediaController
 import android.widget.VideoView
 import androidx.compose.ui.viewinterop.AndroidView
@@ -171,6 +174,8 @@ fun AiChatScreen(
     var showHistorySheet by remember { mutableStateOf(false) }
     var copiedMessageId by remember { mutableStateOf<String?>(null) }
     var playingVideoPath by remember { mutableStateOf<String?>(null) }
+    val ttsPlayer = remember(context) { ChatTtsPlayer(context) }
+    val speakingMessageId by ttsPlayer.speakingMessageId.collectAsStateWithLifecycle()
     val chatImagePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
@@ -207,16 +212,20 @@ fun AiChatScreen(
     }
 
     DisposableEffect(Unit) {
-        onDispose { onCancelVoiceRecording() }
+        onDispose {
+            onCancelVoiceRecording()
+            ttsPlayer.release()
+        }
     }
 
     val activeSession = remember(sessions, activeSessionId) {
         sessions.firstOrNull { it.id == activeSessionId } ?: sessions.firstOrNull()
     }
     val messages = activeSession?.messages.orEmpty()
+    val lastTextLength = messages.lastOrNull()?.text?.length ?: 0
     val listState = rememberLazyListState()
 
-    LaunchedEffect(messages.size, isSending) {
+    LaunchedEffect(messages.size, lastTextLength, isSending) {
         if (messages.isNotEmpty() || isSending) {
             val totalItems = messages.size + if (isSending) 1 else 0
             listState.animateScrollToItem((totalItems - 1).coerceAtLeast(0))
@@ -462,7 +471,9 @@ fun AiChatScreen(
                     ChatBubbleItem(
                         message = msg,
                         copied = copiedMessageId == msg.id,
+                        isSpeaking = speakingMessageId == msg.id,
                         onCopy = { copyText(msg) },
+                        onToggleSpeak = { ttsPlayer.toggleSpeak(msg.id, msg.text) },
                         onSaveImage = onSaveImage,
                         onPlayVideo = { path -> playingVideoPath = path }
                     )
@@ -931,7 +942,9 @@ fun AiChatScreen(
 private fun ChatBubbleItem(
     message: AiChatMessage,
     copied: Boolean,
+    isSpeaking: Boolean,
     onCopy: () -> Unit,
+    onToggleSpeak: () -> Unit,
     onSaveImage: (String) -> Unit,
     onPlayVideo: (String) -> Unit
 ) {
@@ -1079,6 +1092,34 @@ private fun ChatBubbleItem(
                                     color = StudioTextPrimary
                                 )
                             }
+                        }
+                    }
+                    Surface(
+                        color = if (isSpeaking) StudioAccent.copy(alpha = 0.25f) else StudioSurface,
+                        shape = RoundedCornerShape(8.dp),
+                        border = if (isSpeaking) BorderStroke(1.dp, StudioNeon) else null,
+                        modifier = Modifier
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onToggleSpeak)
+                            .testTag("listen_reply_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isSpeaking) Icons.Rounded.Stop else Icons.Rounded.VolumeUp,
+                                contentDescription = if (isSpeaking) "Stop listening" else "Listen to reply",
+                                tint = if (isSpeaking) StudioError else StudioNeon,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = if (isSpeaking) "Stop" else "Sunain",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isSpeaking) StudioTextPrimary else StudioTextSecondary
+                            )
                         }
                     }
                     Surface(

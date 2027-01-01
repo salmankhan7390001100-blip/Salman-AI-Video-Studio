@@ -74,6 +74,7 @@ internal object AiVideoProviders {
     private const val CONNECT_TIMEOUT_MS = 20_000
     private const val READ_TIMEOUT_MS = 45_000
     private const val POLL_INTERVAL_MS = 5_000L
+    const val FAST_POLL_INTERVAL_MS = 3_000L
     private const val BIGMODEL_POLL_INTERVAL_MS = 10_000L
     const val PROVIDER_TIMEOUT_MS = 10 * 60 * 1000L // 10 minutes
     const val MAGIC_HOUR_TIMEOUT_MS = 3 * 60 * 1000L // 3 minutes
@@ -484,6 +485,7 @@ internal object AiVideoProviders {
         firstFrameBytes: ByteArray?,
         outputFile: File,
         referenceImageBytes: List<ByteArray> = emptyList(),
+        pollIntervalMs: Long = POLL_INTERVAL_MS,
         onProgress: ((String) -> Unit)? = null,
         onAttempt: (AiAttemptLog) -> Unit
     ): AiResult<File> = withContext(Dispatchers.IO) {
@@ -547,7 +549,7 @@ internal object AiVideoProviders {
         while (System.currentTimeMillis() < deadline) {
             val elapsedSec = ((System.currentTimeMillis() - startMs) / 1000L).toInt()
             onProgress?.invoke("Agnes generating video... ${elapsedSec}s")
-            delay(POLL_INTERVAL_MS)
+            delay(pollIntervalMs)
             val pollUrl = "$AGNES_BASE/agnesapi?video_id=${URLEncoder.encode(videoId, "UTF-8")}&model_name=$AGNES_MODEL"
             val pollRes = httpGet(pollUrl, apiKey)
             val pollBody = pollRes.second
@@ -629,6 +631,7 @@ internal object AiVideoProviders {
         ratio: VideoAspectRatio,
         firstFrameBytes: ByteArray?,
         outputFile: File,
+        pollIntervalMs: Long = BIGMODEL_POLL_INTERVAL_MS,
         onProgress: ((String) -> Unit)? = null,
         onAttempt: (AiAttemptLog) -> Unit
     ): AiResult<File> = withContext(Dispatchers.IO) {
@@ -690,7 +693,7 @@ internal object AiVideoProviders {
         while (System.currentTimeMillis() < deadline) {
             val elapsedSec = ((System.currentTimeMillis() - startMs) / 1000L).toInt()
             onProgress?.invoke("BigModel generating video... ${elapsedSec}s")
-            delay(BIGMODEL_POLL_INTERVAL_MS)
+            delay(pollIntervalMs)
             val pollRes = httpGet("$BIGMODEL_BASE/async-result/${URLEncoder.encode(taskId, "UTF-8")}", apiKey)
             val pollBody = pollRes.second
             val pollJson = runCatching { JSONObject(pollBody) }.getOrNull()
@@ -773,6 +776,7 @@ internal object AiVideoProviders {
         ratio: VideoAspectRatio,
         firstFrameBytes: ByteArray?,
         outputFile: File,
+        pollIntervalMs: Long = POLL_INTERVAL_MS,
         onProgress: ((String) -> Unit)? = null,
         onAttempt: (AiAttemptLog) -> Unit
     ): AiResult<File> = withContext(Dispatchers.IO) {
@@ -874,7 +878,7 @@ internal object AiVideoProviders {
         while (System.currentTimeMillis() < deadline) {
             val elapsedSec = ((System.currentTimeMillis() - startMs) / 1000L).toInt()
             onProgress?.invoke("CLoD generating video... ${elapsedSec}s")
-            delay(POLL_INTERVAL_MS)
+            delay(pollIntervalMs)
             val pollRes = httpGet("$CLOD_BASE/videos/$jobId", apiKey)
             val pollJson = runCatching { JSONObject(pollRes.second) }.getOrNull()
             val status = pollJson?.optString("status").orEmpty().lowercase()

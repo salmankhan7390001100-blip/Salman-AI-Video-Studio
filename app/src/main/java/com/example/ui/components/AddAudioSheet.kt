@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -27,6 +29,7 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -36,15 +39,20 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.SecondaryTabRow
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.TabRowDefaults
-import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,7 +61,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -63,10 +70,15 @@ import androidx.compose.ui.unit.sp
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import com.example.ai.SoundCategory
+import com.example.ai.SoundLibraryClient
+import com.example.ai.SoundLibraryItem
 import com.example.audio.AudioTools
 import com.example.audio.SoundEffectPreset
 import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.StudioAccent
 import com.example.ui.theme.StudioBorder
+import com.example.ui.theme.StudioError
 import com.example.ui.theme.StudioNeon
 import com.example.ui.theme.StudioOnPrimary
 import com.example.ui.theme.StudioPanel
@@ -78,14 +90,18 @@ import com.example.ui.theme.TrackAudioColor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AddAudioSheet(
     isExtracting: Boolean,
+    pixabayApiKey: String = "",
+    freesoundApiKey: String = "",
     onDismiss: () -> Unit,
     onPickMyMusic: () -> Unit,
     onAddSoundEffect: (SoundEffectPreset) -> Unit,
+    onAddLibraryAudio: (file: File, title: String, trimDurationSec: Float, volume: Float) -> Unit,
     onPickVideoToExtract: () -> Unit
 ) {
     val context = LocalContext.current
@@ -93,6 +109,16 @@ fun AddAudioSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var selectedTab by remember { mutableIntStateOf(0) }
     var previewingId by remember { mutableStateOf<String?>(null) }
+
+    // Sound Library state
+    var searchQuery by remember { mutableStateOf("") }
+    var selectedCategory by remember { mutableStateOf<SoundCategory?>(null) }
+    var libraryResults by remember { mutableStateOf(SoundLibraryClient.builtInCatalog()) }
+    var isSearching by remember { mutableStateOf(false) }
+    var busyItemId by remember { mutableStateOf<String?>(null) }
+    var libraryError by remember { mutableStateOf<String?>(null) }
+    var volumeLevel by remember { mutableFloatStateOf(0.9f) }
+    var trimDurationSec by remember { mutableFloatStateOf(6f) }
 
     val previewPlayer = remember {
         ExoPlayer.Builder(context.applicationContext).build()
@@ -112,6 +138,28 @@ fun AddAudioSheet(
         }
     }
 
+    LaunchedEffect(volumeLevel) {
+        previewPlayer.volume = volumeLevel.coerceIn(0f, 1f)
+    }
+
+    fun runSearch(query: String = searchQuery, category: SoundCategory? = selectedCategory) {
+        scope.launch {
+            isSearching = true
+            libraryError = null
+            libraryResults = SoundLibraryClient.search(
+                query = query,
+                category = category,
+                freesoundApiKey = freesoundApiKey,
+                pixabayApiKey = pixabayApiKey
+            )
+            isSearching = false
+        }
+    }
+
+    LaunchedEffect(selectedCategory) {
+        runSearch(searchQuery, selectedCategory)
+    }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -122,8 +170,8 @@ fun AddAudioSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 14.dp)
-                .heightIn(max = 520.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .heightIn(max = 620.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -131,27 +179,25 @@ fun AddAudioSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.LibraryMusic, contentDescription = null, tint = TrackAudioColor, modifier = Modifier.size(22.dp))
+                    Icon(Icons.Rounded.LibraryMusic, contentDescription = null, tint = StudioNeon, modifier = Modifier.size(22.dp))
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Add Audio", style = MaterialTheme.typography.titleMedium, color = StudioTextPrimary)
+                    Text("Sound Library & Audio", style = MaterialTheme.typography.titleMedium, color = StudioTextPrimary)
                 }
                 IconButton(onClick = onDismiss) {
                     Icon(Icons.Rounded.Close, contentDescription = "Close audio panel", tint = StudioTextSecondary)
                 }
             }
 
-            val tabs = listOf("My Music", "Sound Effects", "Extract")
-            TabRow(
+            val tabs = listOf("Library", "My Music", "SFX", "Extract")
+            SecondaryTabRow(
                 selectedTabIndex = selectedTab,
                 containerColor = StudioSurface,
                 contentColor = StudioNeon,
-                indicator = { positions ->
-                    if (selectedTab < positions.size) {
-                        TabRowDefaults.SecondaryIndicator(
-                            modifier = Modifier.tabIndicatorOffset(positions[selectedTab]),
-                            color = TrackAudioColor
-                        )
-                    }
+                indicator = {
+                    TabRowDefaults.SecondaryIndicator(
+                        modifier = Modifier.tabIndicatorOffset(selectedTab),
+                        color = StudioNeon
+                    )
                 },
                 modifier = Modifier.clip(RoundedCornerShape(10.dp))
             ) {
@@ -164,7 +210,7 @@ fun AddAudioSheet(
                                 text = title,
                                 fontSize = 12.sp,
                                 fontWeight = if (selectedTab == idx) FontWeight.Bold else FontWeight.Normal,
-                                color = if (selectedTab == idx) TrackAudioColor else StudioTextSecondary,
+                                color = if (selectedTab == idx) StudioNeon else StudioTextSecondary,
                                 maxLines = 1,
                                 softWrap = false
                             )
@@ -175,6 +221,186 @@ fun AddAudioSheet(
 
             when (selectedTab) {
                 0 -> {
+                    // Search bar
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            placeholder = { Text("Search music or sound...", fontSize = 12.sp, color = StudioTextMuted) },
+                            singleLine = true,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = StudioNeon,
+                                unfocusedBorderColor = StudioBorder,
+                                focusedTextColor = StudioTextPrimary,
+                                unfocusedTextColor = StudioTextPrimary
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("sound_library_search_input")
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(StudioNeon)
+                                .clickable { runSearch() }
+                                .testTag("sound_library_search_button"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.Search, contentDescription = "Search sounds", tint = StudioOnPrimary)
+                        }
+                    }
+
+                    // Categories
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        StudioChip(
+                            label = "All",
+                            selected = selectedCategory == null,
+                            onClick = { selectedCategory = null },
+                            accent = StudioNeon
+                        )
+                        SoundCategory.entries.forEach { cat ->
+                            StudioChip(
+                                label = cat.label,
+                                selected = selectedCategory == cat,
+                                onClick = { selectedCategory = cat },
+                                accent = StudioAccent
+                            )
+                        }
+                    }
+
+                    // Volume + Trim controls
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(StudioSurface)
+                            .border(1.dp, StudioBorder, RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Volume: ${(volumeLevel * 100).toInt()}%", fontSize = 11.sp, color = StudioTextSecondary)
+                            Text("Trim: ${"%.1f".format(trimDurationSec)}s", fontSize = 11.sp, color = StudioNeon, fontFamily = JetBrainsMonoFontFamily)
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Slider(
+                                value = volumeLevel,
+                                onValueChange = { volumeLevel = it },
+                                valueRange = 0.1f..1.5f,
+                                colors = SliderDefaults.colors(thumbColor = StudioNeon, activeTrackColor = StudioNeon),
+                                modifier = Modifier.weight(1f)
+                            )
+                            Slider(
+                                value = trimDurationSec,
+                                onValueChange = { trimDurationSec = it },
+                                valueRange = 1f..15f,
+                                colors = SliderDefaults.colors(thumbColor = TrackAudioColor, activeTrackColor = TrackAudioColor),
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+
+                    val sourceHint = when {
+                        freesoundApiKey.isNotBlank() && pixabayApiKey.isNotBlank() -> "Live search: Freesound + Pixabay + Built-in tones"
+                        freesoundApiKey.isNotBlank() -> "Live search: Freesound + Built-in tones"
+                        pixabayApiKey.isNotBlank() -> "Pixabay key saved (built-in tones ready offline)"
+                        else -> "Using built-in offline library. Add Freesound/Pixabay key in Settings for online search."
+                    }
+                    Text(sourceHint, fontSize = 10.sp, color = StudioTextMuted)
+
+                    if (libraryError != null) {
+                        Text(libraryError ?: "", fontSize = 11.sp, color = StudioError)
+                    }
+
+                    if (isSearching) {
+                        Box(modifier = Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(color = StudioNeon, modifier = Modifier.size(26.dp), strokeWidth = 2.dp)
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 260.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(libraryResults, key = { it.id }) { item ->
+                                val isPlayingThis = previewingId == item.id
+                                val isBusyThis = busyItemId == item.id
+                                SoundLibraryRow(
+                                    item = item,
+                                    isPlaying = isPlayingThis,
+                                    isBusy = isBusyThis,
+                                    onPreview = {
+                                        if (isPlayingThis) {
+                                            previewPlayer.stop()
+                                            previewingId = null
+                                        } else {
+                                            scope.launch {
+                                                busyItemId = item.id
+                                                libraryError = null
+                                                val res = SoundLibraryClient.resolvePlayableFile(
+                                                    context = context,
+                                                    item = item,
+                                                    trimDurationSec = trimDurationSec.coerceAtMost(item.durationSec.coerceAtLeast(1f))
+                                                )
+                                                busyItemId = null
+                                                res.onSuccess { file ->
+                                                    previewingId = item.id
+                                                    previewPlayer.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
+                                                    previewPlayer.volume = volumeLevel.coerceIn(0f, 1f)
+                                                    previewPlayer.prepare()
+                                                    previewPlayer.play()
+                                                }.onFailure { err ->
+                                                    libraryError = err.message ?: "Preview failed"
+                                                }
+                                            }
+                                        }
+                                    },
+                                    onAdd = {
+                                        scope.launch {
+                                            previewPlayer.stop()
+                                            previewingId = null
+                                            busyItemId = item.id
+                                            libraryError = null
+                                            val targetDur = trimDurationSec.coerceIn(1f, item.durationSec.coerceAtLeast(1f))
+                                            val res = SoundLibraryClient.resolvePlayableFile(
+                                                context = context,
+                                                item = item,
+                                                trimDurationSec = targetDur
+                                            )
+                                            busyItemId = null
+                                            res.onSuccess { file ->
+                                                onAddLibraryAudio(file, item.title, targetDur, volumeLevel)
+                                                onDismiss()
+                                            }.onFailure { err ->
+                                                libraryError = err.message ?: "Could not add sound"
+                                            }
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                1 -> {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -222,7 +448,7 @@ fun AddAudioSheet(
                     }
                 }
 
-                1 -> {
+                2 -> {
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -323,7 +549,7 @@ fun AddAudioSheet(
                     }
                 }
 
-                2 -> {
+                3 -> {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -383,6 +609,89 @@ fun AddAudioSheet(
                 }
             }
             Spacer(modifier = Modifier.height(6.dp))
+        }
+    }
+}
+
+@Composable
+private fun SoundLibraryRow(
+    item: SoundLibraryItem,
+    isPlaying: Boolean,
+    isBusy: Boolean,
+    onPreview: () -> Unit,
+    onAdd: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(StudioSurface)
+            .border(
+                1.dp,
+                if (isPlaying) StudioNeon else StudioBorder,
+                RoundedCornerShape(12.dp)
+            )
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        IconButton(
+            onClick = onPreview,
+            enabled = !isBusy,
+            modifier = Modifier.size(48.dp)
+        ) {
+            if (isBusy) {
+                CircularProgressIndicator(color = StudioNeon, modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(StudioNeon.copy(alpha = 0.2f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (isPlaying) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                        contentDescription = if (isPlaying) "Stop preview" else "Preview ${item.title}",
+                        tint = StudioNeon,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+        Column(modifier = Modifier.weight(1f).padding(horizontal = 4.dp)) {
+            Text(
+                text = item.title,
+                style = MaterialTheme.typography.titleSmall,
+                color = StudioTextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(item.category.label, fontSize = 10.sp, color = StudioAccent)
+                Text(item.sourceLabel, fontSize = 10.sp, color = StudioTextMuted)
+                Text(
+                    "${"%.1f".format(item.durationSec)}s",
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontSize = 10.sp,
+                    color = StudioNeon
+                )
+            }
+        }
+        Box(
+            modifier = Modifier
+                .height(48.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(StudioNeon.copy(alpha = 0.2f))
+                .border(1.dp, StudioNeon.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
+                .clickable(enabled = !isBusy, onClick = onAdd)
+                .padding(horizontal = 12.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.Add, contentDescription = "Add ${item.title}", tint = StudioNeon, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(3.dp))
+                Text("Add", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = StudioNeon)
+            }
         }
     }
 }

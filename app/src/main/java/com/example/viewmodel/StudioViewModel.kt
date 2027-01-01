@@ -15,6 +15,7 @@ import com.example.ai.AiAttemptLog
 import com.example.ai.AiImageSize
 import com.example.ai.AiKeyStore
 import com.example.ai.AiResult
+import com.example.ai.AudioRecorderHelper
 import com.example.ai.PreparedVideoAttachment
 import com.example.ai.SavedAiKeys
 import com.example.ai.SharedAiService
@@ -195,6 +196,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private var _isAudioExtracting = MutableStateFlow(false)
     val isAudioExtracting: StateFlow<Boolean> = _isAudioExtracting.asStateFlow()
 
+    private val voiceOverRecorder = AudioRecorderHelper(application)
+    private val _isRecordingVoiceOver = MutableStateFlow(false)
+    val isRecordingVoiceOver: StateFlow<Boolean> = _isRecordingVoiceOver.asStateFlow()
+
     init {
         viewModelScope.launch {
             if (repository.countProjects() == 0) {
@@ -209,6 +214,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun postStatus(msg: String) {
         _statusMessage.value = msg
+    }
+
+    fun reportMicPermissionDenied() {
+        postStatus("Microphone permission is required for voice-over recording")
     }
 
     // --- Navigation ---
@@ -954,6 +963,132 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _selectedClipId.value = clip.id
         _activeToolTab.value = EditorToolTab.TEXT
         postStatus(if (autoRtl) "Added Urdu RTL caption" else "Added text caption")
+    }
+
+    fun addStickerClip(emoji: String) {
+        val project = _activeProject.value ?: return
+        val track = project.tracks.firstOrNull { it.kind == TrackKind.TEXT } ?: return
+        val clip = TimelineClip(
+            trackId = track.id,
+            kind = TrackKind.TEXT,
+            name = "Sticker $emoji",
+            accentHex = 0xFFA855F7,
+            startTime = _playheadSec.value.coerceAtLeast(0f),
+            duration = 3.5f,
+            text = TextStyleConfig(
+                content = emoji,
+                font = TextFontOption.INTER,
+                fontSizeSp = 36f,
+                colorHex = 0xFFFFFFFF,
+                showBackground = false,
+                animation = TextAnimation.POP,
+                rtl = false,
+                yOffset = 0.0f
+            )
+        )
+        mutateProject { it.copy(clips = it.clips + clip) }
+        _selectedClipId.value = clip.id
+        _activeToolTab.value = EditorToolTab.TEXT
+        postStatus("Added sticker $emoji")
+    }
+
+    fun startVoiceOverRecording() {
+        if (_activeProject.value == null) {
+            postStatus("Open a project first to record voice-over")
+            return
+        }
+        pausePlayback()
+        voiceOverRecorder.startRecording()
+            .onSuccess {
+                _isRecordingVoiceOver.value = true
+                postStatus("Recording voice-over... tap Stop when done")
+            }
+            .onFailure { err ->
+                _isRecordingVoiceOver.value = false
+                postStatus(err.message ?: "Could not start microphone recording")
+            }
+    }
+
+    fun stopVoiceOverRecording() {
+        val file = voiceOverRecorder.stopRecording()
+        _isRecordingVoiceOver.value = false
+        if (file == null || !file.exists() || file.length() == 0L) {
+            postStatus("Voice-over was too short — try again")
+            return
+        }
+        viewModelScope.launch {
+            val permanentFile = withContext(Dispatchers.IO) {
+                val outDir = File(getApplication<Application>().filesDir, "voiceovers").apply { mkdirs() }
+                val dest = File(outDir, "vo_${System.currentTimeMillis()}.m4a")
+                file.copyTo(dest, overwrite = true)
+                file.delete()
+                dest
+            }
+            val durSec = withContext(Dispatchers.IO) { probeAudioDurationSec(permanentFile) }
+            addAudioFileClip(
+                file = permanentFile,
+                displayName = "Voice Over",
+                durationSec = durSec.coerceIn(0.5f, 600f),
+                volume = 1f,
+                mimeType = "audio/mp4"
+            )
+        }
+    }
+
+    fun addAudioFileClip(
+        file: File,
+        displayName: String,
+        durationSec: Float,
+        volume: Float = 1f,
+        mimeType: String = if (file.extension.lowercase() == "wav") "audio/wav" else "audio/mp4"
+    ) {
+        val proj = _activeProject.value ?: return
+        val audioTrack = proj.tracks.firstOrNull { it.kind == TrackKind.AUDIO } ?: return
+        val safeDur = durationSec.coerceIn(0.5f, 600f)
+        val safeVol = volume.coerceIn(0f, 1.5f)
+        val assetId = UUID.randomUUID().toString()
+        val asset = MediaAsset(
+            id = assetId,
+            name = displayName,
+            kind = MediaKind.AUDIO,
+            uriString = Uri.fromFile(file).toString(),
+            mimeType = mimeType,
+            sizeBytes = file.length(),
+            durationSec = safeDur,
+            width = 0,
+            height = 0,
+            waveformPeaks = buildWaveformPeaks(assetId.hashCode())
+        )
+        val clip = TimelineClip(
+            trackId = audioTrack.id,
+            kind = TrackKind.AUDIO,
+            name = displayName,
+            assetId = asset.id,
+            accentHex = 0xFFF59E0B,
+            startTime = _playheadSec.value.coerceAtLeast(0f),
+            duration = safeDur,
+            sourceDuration = safeDur,
+            volume = safeVol,
+            muted = safeVol <= 0.01f
+        )
+        mutateProject { p ->
+            p.copy(mediaAssets = p.mediaAssets + asset, clips = p.clips + clip)
+        }
+        _selectedClipId.value = clip.id
+        postStatus("Added \"$displayName\" (${"%.1f".format(safeDur)}s) to Audio track")
+    }
+
+    private fun probeAudioDurationSec(file: File): Float {
+        val mmr = MediaMetadataRetriever()
+        return try {
+            mmr.setDataSource(file.absolutePath)
+            val ms = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 2000L
+            (ms / 1000f).coerceAtLeast(0.5f)
+        } catch (_: Throwable) {
+            2.0f
+        } finally {
+            runCatching { mmr.release() }
+        }
     }
 
     fun splitSelectedOrActiveAtPlayhead() {
@@ -1866,6 +2001,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     override fun onCleared() {
         super.onCleared()
         pausePlayback()
+        voiceOverRecorder.cancelRecording()
         exportJob?.cancel()
     }
 }

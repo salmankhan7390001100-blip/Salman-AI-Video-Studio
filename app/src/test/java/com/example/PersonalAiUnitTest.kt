@@ -57,7 +57,14 @@ class PersonalAiUnitTest {
         )
         assertEquals("@cf/black-forest-labs/flux-1-schnell", PersonalAiClient.CLOUDFLARE_IMAGE_MODEL)
         assertEquals(8, AiImageSize.entries.size)
-        assertEquals(6, AiImageStyle.entries.size)
+        assertEquals(
+            listOf("Cartoon 3D", "Realistic", "Anime", "Logo", "Poster"),
+            AiImageStyle.entries.map { it.label }
+        )
+        assertEquals(
+            "Hello world 1",
+            com.example.ai.ChatTtsPlayer.sanitizeForSpeech("**Hello** `world` #1")
+        )
     }
 
     @Test

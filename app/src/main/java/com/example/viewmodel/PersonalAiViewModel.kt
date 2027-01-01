@@ -31,6 +31,7 @@ import com.example.data.AiLocalHistoryStore
 import com.example.export.VideoExporter
 import com.example.utils.containsUrduOrArabic
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -88,6 +89,15 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
 
     private val _debugMode = MutableStateFlow(false)
     val debugMode: StateFlow<Boolean> = _debugMode.asStateFlow()
+
+    private val _logoWatermarkEnabled = MutableStateFlow(true)
+    val logoWatermarkEnabled: StateFlow<Boolean> = _logoWatermarkEnabled.asStateFlow()
+
+    private val _pixabayTestState = MutableStateFlow<ConnectionTestState>(ConnectionTestState.Idle)
+    val pixabayTestState: StateFlow<ConnectionTestState> = _pixabayTestState.asStateFlow()
+
+    private val _freesoundTestState = MutableStateFlow<ConnectionTestState>(ConnectionTestState.Idle)
+    val freesoundTestState: StateFlow<ConnectionTestState> = _freesoundTestState.asStateFlow()
 
     private val _attemptLogs = MutableStateFlow<List<AiAttemptLog>>(emptyList())
     val attemptLogs: StateFlow<List<AiAttemptLog>> = _attemptLogs.asStateFlow()
@@ -186,6 +196,7 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
             }
             _attemptLogs.value = loadedAttempts
             _debugMode.value = keyStore.isDebugModeEnabled()
+            _logoWatermarkEnabled.value = keyStore.isLogoWatermarkEnabled()
             _keys.value = loadedKeys
             if (loadedSessions.isEmpty()) {
                 val starter = AiChatSession(title = "New Chat")
@@ -203,6 +214,88 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
     fun setDebugMode(enabled: Boolean) {
         _debugMode.value = enabled
         keyStore.setDebugModeEnabled(enabled)
+    }
+
+    fun setLogoWatermarkEnabled(enabled: Boolean) {
+        _logoWatermarkEnabled.value = enabled
+        keyStore.setLogoWatermarkEnabled(enabled)
+        _settingsNotice.value = if (enabled) "Video logo watermark ON (70% bottom-right)" else "Video logo watermark OFF"
+    }
+
+    fun savePixabayKey(apiKey: String) {
+        val trimmed = apiKey.trim()
+        val ok = keyStore.savePixabayKey(trimmed)
+        if (ok) {
+            _keys.value = _keys.value.copy(pixabayApiKey = trimmed)
+            _pixabayTestState.value = ConnectionTestState.Idle
+            _settingsNotice.value = if (trimmed.isEmpty()) "Pixabay key removed" else "Pixabay key saved on this phone"
+        } else {
+            _settingsNotice.value = "Could not save Pixabay key safely"
+        }
+    }
+
+    fun saveFreesoundKey(apiKey: String) {
+        val trimmed = apiKey.trim()
+        val ok = keyStore.saveFreesoundKey(trimmed)
+        if (ok) {
+            _keys.value = _keys.value.copy(freesoundApiKey = trimmed)
+            _freesoundTestState.value = ConnectionTestState.Idle
+            _settingsNotice.value = if (trimmed.isEmpty()) "Freesound key removed" else "Freesound key saved on this phone"
+        } else {
+            _settingsNotice.value = "Could not save Freesound key safely"
+        }
+    }
+
+    fun testPixabayConnection(draftKey: String) {
+        val keyToUse = draftKey.trim().ifEmpty { _keys.value.pixabayApiKey }
+        if (keyToUse.isNotEmpty() && keyToUse != _keys.value.pixabayApiKey) savePixabayKey(keyToUse)
+        viewModelScope.launch {
+            if (keyToUse.isBlank()) {
+                _pixabayTestState.value = ConnectionTestState.Failed("Key missing")
+                return@launch
+            }
+            _pixabayTestState.value = ConnectionTestState.Testing
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val url = "https://pixabay.com/api/?key=${java.net.URLEncoder.encode(keyToUse, "UTF-8")}&q=happy&per_page=3"
+                    val conn = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
+                        connectTimeout = 10_000
+                        readTimeout = 10_000
+                    }
+                    val code = conn.responseCode
+                    conn.disconnect()
+                    code
+                }.getOrNull()
+            }
+            _pixabayTestState.value = if (res in 200..299) ConnectionTestState.Connected(res)
+            else ConnectionTestState.Failed("Check Pixabay API key (HTTP ${res ?: "ERR"})")
+        }
+    }
+
+    fun testFreesoundConnection(draftKey: String) {
+        val keyToUse = draftKey.trim().ifEmpty { _keys.value.freesoundApiKey }
+        if (keyToUse.isNotEmpty() && keyToUse != _keys.value.freesoundApiKey) saveFreesoundKey(keyToUse)
+        viewModelScope.launch {
+            if (keyToUse.isBlank()) {
+                _freesoundTestState.value = ConnectionTestState.Failed("Key missing")
+                return@launch
+            }
+            _freesoundTestState.value = ConnectionTestState.Testing
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val url = "https://freesound.org/apiv2/search/text/?query=happy&token=${java.net.URLEncoder.encode(keyToUse, "UTF-8")}&page_size=1"
+                    val conn = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
+                        connectTimeout = 10_000
+                        readTimeout = 10_000
+                    }
+                    val code = conn.responseCode
+                    conn.disconnect()
+                    code
+                }.getOrNull()
+            }
+            _freesoundTestState.value = if (res in 200..299) ConnectionTestState.Connected(res)
+            else ConnectionTestState.Failed("Check Freesound API key (HTTP ${res ?: "ERR"})")
+        }
     }
 
     fun clearAttemptLogs() {
@@ -704,18 +797,11 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
                             }
                             append(" | Summary: ").append(res.data.take(300))
                         }
-                        val reply = AiChatMessage(
-                            role = "model",
-                            text = res.data,
-                            isRtl = containsUrduOrArabic(res.data),
+                        streamAssistantReply(
+                            sessionId = sessionId,
+                            fullText = res.data,
                             mediaContext = contextMemo
                         )
-                        updateSession(sessionId) { s ->
-                            s.copy(
-                                messages = s.messages + reply,
-                                updatedAt = System.currentTimeMillis()
-                            )
-                        }
                     }
                     is AiResult.Error -> {
                         lastFailedChatPrompt = prompt
@@ -851,18 +937,11 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
                     when (result) {
                         is AiResult.Success -> {
                             lastFailedChatPrompt = null
-                            val reply = AiChatMessage(
-                                role = "model",
-                                text = result.data,
-                                isRtl = containsUrduOrArabic(result.data),
+                            streamAssistantReply(
+                                sessionId = sessionId,
+                                fullText = result.data,
                                 mediaContext = if (!attachedPath.isNullOrBlank()) "Image description: ${result.data.take(400)}" else null
                             )
-                            updateSession(sessionId) { s ->
-                                s.copy(
-                                    messages = s.messages + reply,
-                                    updatedAt = System.currentTimeMillis()
-                                )
-                            }
                         }
                         is AiResult.Error -> {
                             lastFailedChatPrompt = prompt
@@ -902,6 +981,53 @@ class PersonalAiViewModel(application: Application) : AndroidViewModel(applicati
                 "Could not save image to Gallery"
             }
         }
+    }
+
+    private suspend fun streamAssistantReply(
+        sessionId: String,
+        fullText: String,
+        mediaContext: String? = null
+    ) {
+        val cleaned = fullText.trim()
+        val isRtl = containsUrduOrArabic(cleaned)
+        val msgId = UUID.randomUUID().toString()
+        val words = cleaned.split(Regex("(?<=\\s+)"))
+        if (words.size <= 3) {
+            val reply = AiChatMessage(id = msgId, role = "model", text = cleaned, isRtl = isRtl, mediaContext = mediaContext)
+            updateSession(sessionId) { s -> s.copy(messages = s.messages + reply, updatedAt = System.currentTimeMillis()) }
+            return
+        }
+        val chunkSize = (words.size / 22).coerceIn(1, 6)
+        val firstChunk = words.take(chunkSize).joinToString("")
+        val initialReply = AiChatMessage(id = msgId, role = "model", text = firstChunk, isRtl = isRtl, mediaContext = mediaContext)
+        updateSessionInMemory(sessionId) { s ->
+            s.copy(messages = s.messages + initialReply, updatedAt = System.currentTimeMillis())
+        }
+        var shown = chunkSize
+        while (shown < words.size) {
+            delay(28L)
+            shown = (shown + chunkSize).coerceAtMost(words.size)
+            val partial = words.take(shown).joinToString("").trimEnd()
+            updateSessionInMemory(sessionId) { s ->
+                s.copy(
+                    messages = s.messages.map { if (it.id == msgId) it.copy(text = partial) else it },
+                    updatedAt = System.currentTimeMillis()
+                )
+            }
+        }
+        // Persist once at the end with final complete text
+        updateSession(sessionId) { s ->
+            s.copy(
+                messages = s.messages.map { if (it.id == msgId) it.copy(text = cleaned) else it },
+                updatedAt = System.currentTimeMillis()
+            )
+        }
+    }
+
+    private fun updateSessionInMemory(sessionId: String, transform: (AiChatSession) -> AiChatSession) {
+        _chatSessions.value = _chatSessions.value
+            .map { if (it.id == sessionId) transform(it) else it }
+            .sortedByDescending { it.updatedAt }
     }
 
     private fun updateSession(sessionId: String, transform: (AiChatSession) -> AiChatSession) {

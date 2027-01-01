@@ -68,8 +68,8 @@ import com.example.R
 import com.example.model.AspectRatioPreset
 import com.example.model.VideoProject
 import com.example.ui.components.NeonActionButton
+import com.example.ui.components.SalmanLogoMark
 import com.example.ui.components.StudioChip
-import com.example.ui.components.StvBrandBadge
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.SpaceGroteskFontFamily
 import com.example.ui.theme.StudioAccent
@@ -121,18 +121,18 @@ fun HomeScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    StvBrandBadge(label = "STV")
+                    SalmanLogoMark(size = 42.dp, cornerRadius = 12.dp)
                     Spacer(modifier = Modifier.width(10.dp))
                     Column {
                         Text(
-                            text = "Salman AI Studio",
+                            text = "Salman AI Video Studio",
                             fontFamily = SpaceGroteskFontFamily,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 18.sp,
+                            fontSize = 17.sp,
                             color = StudioTextPrimary
                         )
                         Text(
-                            text = "Pro Mobile Video Editor",
+                            text = "AI ویڈیو، آواز اور ایڈیٹر",
                             style = MaterialTheme.typography.labelSmall,
                             color = StudioNeon
                         )
@@ -192,9 +192,9 @@ fun HomeScreen(
                         .background(
                             Brush.horizontalGradient(
                                 listOf(
-                                    Color(0xF2FFFFFF),
-                                    Color(0xD9FFFFFF),
-                                    Color(0x59FFFFFF)
+                                    Color(0xF00F0F1A),
+                                    Color(0xCC0F0F1A),
+                                    Color(0x407C3AED)
                                 )
                             )
                         )
@@ -227,7 +227,7 @@ fun HomeScreen(
                             modifier = Modifier.testTag("new_project_button")
                         )
                         Surface(
-                            color = Color(0xF0FFFFFF),
+                            color = Color(0xCC18182A),
                             shape = RoundedCornerShape(14.dp),
                             border = androidx.compose.foundation.BorderStroke(1.dp, StudioBorder),
                             modifier = Modifier
@@ -261,8 +261,8 @@ fun HomeScreen(
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     item {
                         AiToolCard(
-                            title = "AI Chat",
-                            subtitle = "Urdu, Roman & English scripts",
+                            title = "AI Chat • چیٹ",
+                            subtitle = "Urdu, Roman & English AI",
                             icon = Icons.Rounded.ChatBubbleOutline,
                             accent = StudioNeon,
                             onClick = onOpenAiChat
@@ -270,8 +270,8 @@ fun HomeScreen(
                     }
                     item {
                         AiToolCard(
-                            title = "AI Image",
-                            subtitle = "Flux 1 Schnell + Gemini",
+                            title = "AI Image • تصویر",
+                            subtitle = "3D Cartoon, Logo, Poster",
                             icon = Icons.Rounded.Image,
                             accent = StudioAccent,
                             onClick = onOpenAiImage
@@ -279,8 +279,8 @@ fun HomeScreen(
                     }
                     item {
                         AiToolCard(
-                            title = "AI Video",
-                            subtitle = "HD 3–10s Text & Image to Video",
+                            title = "AI Video • ویڈیو",
+                            subtitle = "Fast 720P + Voice & Script",
                             icon = Icons.Rounded.MovieCreation,
                             accent = StudioNeon,
                             onClick = onOpenAiVideo
@@ -462,7 +462,7 @@ private fun ProjectCard(
                     .align(Alignment.BottomEnd)
                     .padding(4.dp)
                     .clip(RoundedCornerShape(6.dp))
-                    .background(Color(0xE6FFFFFF))
+                    .background(Color(0xD90F0F1A))
                     .padding(horizontal = 5.dp, vertical = 2.dp)
             ) {
                 Text(

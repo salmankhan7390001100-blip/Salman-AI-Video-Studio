@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -117,6 +118,7 @@ fun AiImageScreen(
     onSelectHistoryImage: (AiGeneratedImageRecord) -> Unit,
     onSaveToGallery: (AiGeneratedImageRecord) -> Unit,
     onAddToTimeline: (AiGeneratedImageRecord) -> Unit,
+    onUseInVideo: (AiGeneratedImageRecord) -> Unit = {},
     onShareImage: (AiGeneratedImageRecord) -> Unit,
     onDeleteImage: (AiGeneratedImageRecord) -> Unit,
     onRetry: () -> Unit = {},
@@ -583,6 +585,15 @@ fun AiImageScreen(
                                     .testTag("ai_image_share_button")
                             )
                         }
+                        // Primary Video CTA: Send generated image directly to AI Video Generator (I2V)
+                        NeonActionButton(
+                            text = "Use in Video (ویڈیو میں لگائیں)",
+                            icon = Icons.Rounded.Videocam,
+                            onClick = { onUseInVideo(record) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("ai_image_use_in_video_button")
+                        )
                     }
                 }
             }
@@ -625,7 +636,7 @@ fun AiImageScreen(
                                         modifier = Modifier
                                             .align(Alignment.BottomCenter)
                                             .fillMaxWidth()
-                                            .background(Color(0xE6FFFFFF))
+                                            .background(Color(0xCC0F0F1A))
                                             .padding(horizontal = 6.dp, vertical = 4.dp)
                                     ) {
                                         Text(
@@ -707,38 +718,54 @@ fun AiImageScreen(
                 }
 
                 // Bottom actions
-                Row(
+                Column(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .background(StudioPanel)
                         .padding(horizontal = 12.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    ImageActionButton(
-                        text = "Save",
-                        icon = Icons.Rounded.Download,
-                        accent = StudioNeon,
-                        onClick = { onSaveToGallery(record) },
-                        modifier = Modifier.weight(1f)
-                    )
-                    ImageActionButton(
-                        text = "Add 5s Clip",
-                        icon = Icons.Rounded.AddToQueue,
-                        accent = StudioAccent,
+                    NeonActionButton(
+                        text = "Use in Video (ویڈیو میں لگائیں)",
+                        icon = Icons.Rounded.Videocam,
                         onClick = {
                             fullScreenRecord = null
-                            onAddToTimeline(record)
+                            onUseInVideo(record)
                         },
-                        modifier = Modifier.weight(1.2f)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("ai_image_fullscreen_use_in_video_button")
                     )
-                    ImageActionButton(
-                        text = "Share",
-                        icon = Icons.Rounded.Share,
-                        accent = StudioTextPrimary,
-                        onClick = { onShareImage(record) },
-                        modifier = Modifier.weight(1f)
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ImageActionButton(
+                            text = "Save",
+                            icon = Icons.Rounded.Download,
+                            accent = StudioNeon,
+                            onClick = { onSaveToGallery(record) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        ImageActionButton(
+                            text = "Add 5s Clip",
+                            icon = Icons.Rounded.AddToQueue,
+                            accent = StudioAccent,
+                            onClick = {
+                                fullScreenRecord = null
+                                onAddToTimeline(record)
+                            },
+                            modifier = Modifier.weight(1.2f)
+                        )
+                        ImageActionButton(
+                            text = "Share",
+                            icon = Icons.Rounded.Share,
+                            accent = StudioTextPrimary,
+                            onClick = { onShareImage(record) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
             }
         }

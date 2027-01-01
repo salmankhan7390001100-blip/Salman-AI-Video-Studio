@@ -27,6 +27,7 @@ enum class EasingType(val label: String) {
 enum class TransitionType(val label: String) {
     NONE("None"),
     CROSSFADE("Crossfade"),
+    ZOOM("Zoom"),
     WIPE_LEFT("Wipe Left"),
     WIPE_RIGHT("Wipe Right"),
     DISSOLVE("Dissolve"),
@@ -48,8 +49,10 @@ enum class EffectPreset(val label: String) {
 
 enum class ColorFilterPreset(val label: String) {
     NONE("Original"),
+    BRIGHT("Bright"),
     VIVID("Vivid"),
     WARM("Warm"),
+    CARTOON("Cartoon"),
     COOL("Cool"),
     NOIR("Noir B&W"),
     VINTAGE("Vintage")
@@ -166,7 +169,7 @@ data class MaskConfig(
 )
 
 data class TextStyleConfig(
-    val content: String = "Salman AI Studio",
+    val content: String = "Salman AI Video Studio",
     val font: TextFontOption = TextFontOption.MONTSERRAT,
     val fontSizeSp: Float = 24f,
     val colorHex: Long = 0xFFFFFFFF,

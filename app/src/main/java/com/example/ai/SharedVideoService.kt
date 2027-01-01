@@ -2,7 +2,11 @@ package com.example.ai
 
 import android.content.Context
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
@@ -18,7 +22,10 @@ data class GeneratedVideoResult(
     val originalPrompt: String,
     val mode: VideoGenerationMode,
     val providerName: String = "",
-    val modelName: String = ""
+    val modelName: String = "",
+    val hasVoiceAudio: Boolean = false,
+    val voiceSource: String = "",
+    val scriptUsed: String = ""
 )
 
 /**
@@ -59,12 +66,38 @@ object SharedVideoService {
     @Volatile
     private var lastCharacterDescription: String = ""
 
+    /**
+     * Auto fallback order (NO provider watermark): Agnes -> BigModel -> CLoD (free only).
+     * Magic Hour is excluded from auto because free outputs carry a provider logo.
+     */
     internal fun providerOrder(): List<VideoProviderId> = listOf(
         VideoProviderId.AGNES,
         VideoProviderId.BIGMODEL,
-        VideoProviderId.CLOD,
-        VideoProviderId.MAGIC_HOUR
+        VideoProviderId.CLOD
     )
+
+    internal suspend fun generateQuickUrduScript(
+        context: Context,
+        keys: SavedAiKeys,
+        videoPrompt: String,
+        durationSec: Int
+    ): String {
+        val clean = videoPrompt.trim()
+        if (clean.isEmpty()) return ""
+        val sys = "Write a very short natural Urdu voiceover script (1 to 3 short spoken lines) matching a ${durationSec}-second video. " +
+            "Use Urdu script only. If there are multiple characters like Rabbit/Cat/Elephant, format lines as 'Rabbit: ...' or 'Cat: ...'. " +
+            "No headings, no stage directions, no English explanations."
+        val res = runCatching {
+            SharedAiService.runTextTask(
+                context = context,
+                taskType = AiTaskType.SCRIPT,
+                keys = keys,
+                prompt = "Video scene: $clean",
+                systemInstruction = sys
+            )
+        }.getOrNull()
+        return if (res is AiResult.Success) res.data.trim() else ""
+    }
 
     internal fun isShortPrompt(prompt: String): Boolean {
         val clean = prompt.trim()
@@ -156,6 +189,7 @@ object SharedVideoService {
         durationSec: Int,
         inputImageBytes: ByteArray? = null,
         inputImageFile: File? = null,
+        fastMode: Boolean = true,
         onProgress: ((String) -> Unit)? = null
     ): AiResult<GeneratedVideoResult> = withContext(Dispatchers.IO) {
         val safeSec = durationSec.coerceIn(3, 10)
@@ -164,6 +198,7 @@ object SharedVideoService {
         val keys = keyStore.loadKeys()
         val effectiveImageBytes = inputImageBytes?.takeIf { it.isNotEmpty() }
             ?: inputImageFile?.takeIf { it.exists() }?.let { runCatching { it.readBytes() }.getOrNull() }
+        val pollMs = if (fastMode) AiVideoProviders.FAST_POLL_INTERVAL_MS else 5_000L
 
         onProgress?.invoke(URDU_STATUS_GENERATING)
         val enhancedBase = enhancePromptForVideo(context, keys, userPrompt, isI2v)
@@ -181,7 +216,102 @@ object SharedVideoService {
         val failures = mutableListOf<String>()
         var attemptedAnyProvider = false
 
+        // FAST MODE: Race Agnes & BigModel together; first winner cancels the loser immediately!
+        val canRaceAgnesAndBigModel = fastMode && keys.hasAgnesKey && keys.hasBigModelKey
+        val racedProviders = if (canRaceAgnesAndBigModel) setOf(VideoProviderId.AGNES, VideoProviderId.BIGMODEL) else emptySet()
+
+        if (canRaceAgnesAndBigModel) {
+            attemptedAnyProvider = true
+            onProgress?.invoke("Fast Mode: generating video (parallel race)...")
+            val promptForRace = buildEffectiveVideoPrompt(enhancedBase, isI2v, strongerFaceLock = false)
+            val agnesRaw = File(context.cacheDir, "vraw_agnes_${UUID.randomUUID()}.mp4")
+            val bigRaw = File(context.cacheDir, "vraw_big_${UUID.randomUUID()}.mp4")
+            val agnesCap = AiVideoProviders.CAPABILITIES.getValue(VideoProviderId.AGNES)
+
+            val raceWinner: Pair<VideoProviderId, File>? = coroutineScope {
+                val results = Channel<Pair<VideoProviderId, AiResult<File>>>(capacity = 2)
+                val jobAgnes = async {
+                    val res = AiVideoProviders.generateWithAgnes(
+                        apiKey = keys.agnesApiKey,
+                        prompt = promptForRace,
+                        requestSec = agnesCap.requestDurationFor(safeSec),
+                        ratio = ratio,
+                        firstFrameBytes = effectiveImageBytes,
+                        outputFile = agnesRaw,
+                        pollIntervalMs = pollMs,
+                        onProgress = onProgress,
+                        onAttempt = logDebug
+                    )
+                    results.send(VideoProviderId.AGNES to res)
+                }
+                val jobBig = async {
+                    val res = AiVideoProviders.generateWithBigModel(
+                        apiKey = keys.bigModelApiKey,
+                        prompt = promptForRace,
+                        ratio = ratio,
+                        firstFrameBytes = effectiveImageBytes,
+                        outputFile = bigRaw,
+                        pollIntervalMs = pollMs,
+                        onProgress = onProgress,
+                        onAttempt = logDebug
+                    )
+                    results.send(VideoProviderId.BIGMODEL to res)
+                }
+
+                var winner: Pair<VideoProviderId, File>? = null
+                repeat(2) {
+                    val (pid, res) = results.receive()
+                    when (res) {
+                        is AiResult.Success -> {
+                            if (res.data.exists() && res.data.length() > 0L) {
+                                winner = pid to res.data
+                                jobAgnes.cancel()
+                                jobBig.cancel()
+                                return@repeat
+                            }
+                        }
+                        is AiResult.Error -> {
+                            failures.add(res.message.ifBlank { "${pid.displayName} failed" })
+                        }
+                    }
+                }
+                winner
+            }
+
+            if (raceWinner != null) {
+                val (winnerId, winnerFile) = raceWinner
+                val loserFile = if (winnerId == VideoProviderId.AGNES) bigRaw else agnesRaw
+                runCatching { if (loserFile.exists()) loserFile.delete() }
+                onProgress?.invoke("Finalizing exact ${safeSec}.0s HD video...")
+                val exactFile = VideoTrimmer.ensureExactDuration(context, winnerFile, safeSec, finalFile)
+                runCatching { if (winnerFile.exists() && winnerFile != exactFile) winnerFile.delete() }
+                if (exactFile != null) {
+                    val actualMs = VideoTrimmer.getVideoDurationMs(exactFile)
+                    val dims = VideoTrimmer.getVideoResolution(exactFile) ?: (ratio.widthHd to ratio.heightHd)
+                    return@withContext AiResult.Success(
+                        GeneratedVideoResult(
+                            file = exactFile,
+                            fileName = finalFileName,
+                            durationSec = safeSec,
+                            actualDurationMs = actualMs,
+                            ratio = ratio,
+                            width = dims.first,
+                            height = dims.second,
+                            originalPrompt = userPrompt.trim(),
+                            mode = mode,
+                            providerName = winnerId.displayName,
+                            modelName = winnerId.modelLabel
+                        )
+                    )
+                }
+            } else {
+                runCatching { if (agnesRaw.exists()) agnesRaw.delete() }
+                runCatching { if (bigRaw.exists()) bigRaw.delete() }
+            }
+        }
+
         for (provider in providerOrder()) {
+            if (provider in racedProviders) continue
             val capability = AiVideoProviders.CAPABILITIES[provider] ?: continue
             if (!capability.canServe(safeSec, ratio, isI2v)) {
                 val msg = "${provider.displayName} (${provider.modelLabel}): does not support ${safeSec}s ${ratio.label}"
@@ -220,7 +350,7 @@ object SharedVideoService {
                     }
                     continue
                 }
-                VideoProviderId.MAGIC_HOUR -> if (!keys.hasMagicHourKey) continue
+                VideoProviderId.MAGIC_HOUR -> continue // Excluded from auto (has provider watermark)
             }
 
             attemptedAnyProvider = true
@@ -232,58 +362,55 @@ object SharedVideoService {
             )
             val tempRawFile = File(context.cacheDir, "vraw_${UUID.randomUUID()}.mp4")
 
-            val providerResult: AiResult<File> = when (provider) {
-                VideoProviderId.AGNES -> {
-                    AiVideoProviders.generateWithAgnes(
-                        apiKey = keys.agnesApiKey,
-                        prompt = promptForAttempt,
-                        requestSec = reqSec,
-                        ratio = ratio,
-                        firstFrameBytes = effectiveImageBytes,
-                        outputFile = tempRawFile,
-                        onProgress = onProgress,
-                        onAttempt = logDebug
-                    )
-                }
-                VideoProviderId.BIGMODEL -> {
-                    AiVideoProviders.generateWithBigModel(
-                        apiKey = keys.bigModelApiKey,
-                        prompt = promptForAttempt,
-                        ratio = ratio,
-                        firstFrameBytes = effectiveImageBytes,
-                        outputFile = tempRawFile,
-                        onProgress = onProgress,
-                        onAttempt = logDebug
-                    )
-                }
-                VideoProviderId.CLOD -> {
-                    val res = AiVideoProviders.generateWithClod(
-                        apiKey = keys.clodApiKey,
-                        prompt = promptForAttempt,
-                        requestSec = reqSec,
-                        ratio = ratio,
-                        firstFrameBytes = effectiveImageBytes,
-                        outputFile = tempRawFile,
-                        onProgress = onProgress,
-                        onAttempt = logDebug
-                    )
-                    if (res is AiResult.Success) {
-                        keyStore.recordClodUse()
+            val providerResult: AiResult<File> = try {
+                when (provider) {
+                    VideoProviderId.AGNES -> {
+                        AiVideoProviders.generateWithAgnes(
+                            apiKey = keys.agnesApiKey,
+                            prompt = promptForAttempt,
+                            requestSec = reqSec,
+                            ratio = ratio,
+                            firstFrameBytes = effectiveImageBytes,
+                            outputFile = tempRawFile,
+                            pollIntervalMs = pollMs,
+                            onProgress = onProgress,
+                            onAttempt = logDebug
+                        )
                     }
-                    res
+                    VideoProviderId.BIGMODEL -> {
+                        AiVideoProviders.generateWithBigModel(
+                            apiKey = keys.bigModelApiKey,
+                            prompt = promptForAttempt,
+                            ratio = ratio,
+                            firstFrameBytes = effectiveImageBytes,
+                            outputFile = tempRawFile,
+                            pollIntervalMs = pollMs,
+                            onProgress = onProgress,
+                            onAttempt = logDebug
+                        )
+                    }
+                    VideoProviderId.CLOD -> {
+                        val res = AiVideoProviders.generateWithClod(
+                            apiKey = keys.clodApiKey,
+                            prompt = promptForAttempt,
+                            requestSec = reqSec,
+                            ratio = ratio,
+                            firstFrameBytes = effectiveImageBytes,
+                            outputFile = tempRawFile,
+                            pollIntervalMs = pollMs,
+                            onProgress = onProgress,
+                            onAttempt = logDebug
+                        )
+                        if (res is AiResult.Success) {
+                            keyStore.recordClodUse()
+                        }
+                        res
+                    }
+                    VideoProviderId.MAGIC_HOUR -> AiResult.Error("Excluded from auto (Has Logo)")
                 }
-                VideoProviderId.MAGIC_HOUR -> {
-                    AiVideoProviders.generateWithMagicHour(
-                        apiKey = keys.magicHourApiKey,
-                        prompt = promptForAttempt,
-                        requestSec = reqSec,
-                        ratio = ratio,
-                        firstFrameBytes = effectiveImageBytes,
-                        outputFile = tempRawFile,
-                        onProgress = onProgress,
-                        onAttempt = logDebug
-                    )
-                }
+            } catch (ce: CancellationException) {
+                runCatching { if (tempRawFile.exists()) tempRawFile.delete() }
+                throw ce
             }
 
             val resultFile: File? = when (providerResult) {
@@ -344,7 +471,7 @@ object SharedVideoService {
 
         val combinedError = when {
             failures.isNotEmpty() -> failures.joinToString("\n\n")
-            !attemptedAnyProvider -> "No video API key configured in Settings. Add Agnes, BigModel, CLoD, or Magic Hour API key."
+            !attemptedAnyProvider -> "No clean video API key configured in Settings. Add Agnes, BigModel, or CLoD API key."
             else -> URDU_ERROR_FAILED
         }
         AiResult.Error(message = combinedError, rawErrorBody = combinedError)

@@ -1,7 +1,10 @@
 package com.example
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
 import android.os.Bundle
+import androidx.core.content.ContextCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -50,16 +53,24 @@ class MainActivity : ComponentActivity() {
         // STEP 1: Configure Firebase App Check with launch intent before UI or ViewModels
         configureAppCheck(this, intent)
 
-        // STEP 2: Full edge-to-edge display with white status & navigation bars and dark icons
+        // STEP 2: Full edge-to-edge display with dark #0F0F1A status & navigation bars and light icons
+        val darkBar = AndroidColor.parseColor("#0F0F1A")
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.light(AndroidColor.WHITE, AndroidColor.WHITE),
-            navigationBarStyle = SystemBarStyle.light(AndroidColor.WHITE, AndroidColor.WHITE)
+            statusBarStyle = SystemBarStyle.dark(darkBar),
+            navigationBarStyle = SystemBarStyle.dark(darkBar)
         )
 
-        // STEP 3: Render Compose Studio UI
+        // STEP 3: Render Compose Studio UI with branded splash overlay
         setContent {
             SalmanStudioTheme {
-                SalmanStudioApp()
+                var showSplash by remember { mutableStateOf(true) }
+                Box(modifier = Modifier.fillMaxSize()) {
+                    SalmanStudioApp()
+                    com.example.ui.components.SalmanSplashOverlay(
+                        visible = showSplash,
+                        onFinished = { showSplash = false }
+                    )
+                }
             }
         }
     }
@@ -96,6 +107,7 @@ fun SalmanStudioApp(
     val exportState by viewModel.exportState.collectAsStateWithLifecycle()
 
     val isAudioExtracting by viewModel.isAudioExtracting.collectAsStateWithLifecycle()
+    val isRecordingVoiceOver by viewModel.isRecordingVoiceOver.collectAsStateWithLifecycle()
     var showAddAudioSheet by remember { mutableStateOf(false) }
 
     // Personal AI section state (local encrypted keys + chat + image generation)
@@ -107,6 +119,9 @@ fun SalmanStudioApp(
     val bigModelTestState by personalAiViewModel.bigModelTestState.collectAsStateWithLifecycle()
     val clodTestState by personalAiViewModel.clodTestState.collectAsStateWithLifecycle()
     val magicHourTestState by personalAiViewModel.magicHourTestState.collectAsStateWithLifecycle()
+    val pixabayTestState by personalAiViewModel.pixabayTestState.collectAsStateWithLifecycle()
+    val freesoundTestState by personalAiViewModel.freesoundTestState.collectAsStateWithLifecycle()
+    val logoWatermarkEnabled by personalAiViewModel.logoWatermarkEnabled.collectAsStateWithLifecycle()
     val settingsNotice by personalAiViewModel.settingsNotice.collectAsStateWithLifecycle()
     val debugMode by personalAiViewModel.debugMode.collectAsStateWithLifecycle()
     val attemptLogs by personalAiViewModel.attemptLogs.collectAsStateWithLifecycle()
@@ -141,6 +156,13 @@ fun SalmanStudioApp(
     val videoIsPreparingImage by videoGeneratorViewModel.isPreparingImage.collectAsStateWithLifecycle()
     val videoAspectRatio by videoGeneratorViewModel.aspectRatio.collectAsStateWithLifecycle()
     val videoDurationSec by videoGeneratorViewModel.durationSec.collectAsStateWithLifecycle()
+    val videoFastMode by videoGeneratorViewModel.fastMode.collectAsStateWithLifecycle()
+    val videoAutoVoice by videoGeneratorViewModel.autoVoiceEnabled.collectAsStateWithLifecycle()
+    val videoDialogueText by videoGeneratorViewModel.dialogueText.collectAsStateWithLifecycle()
+    val videoSelectedVoice by videoGeneratorViewModel.selectedVoice.collectAsStateWithLifecycle()
+    val videoVoiceLanguage by videoGeneratorViewModel.voiceLanguage.collectAsStateWithLifecycle()
+    val videoIsPreviewingVoice by videoGeneratorViewModel.isPreviewingVoice.collectAsStateWithLifecycle()
+    val videoPlayingPreviewId by videoGeneratorViewModel.voicePreviewPlayer.playingId.collectAsStateWithLifecycle()
     val videoIsGenerating by videoGeneratorViewModel.isGenerating.collectAsStateWithLifecycle()
     val videoElapsedSeconds by videoGeneratorViewModel.elapsedSeconds.collectAsStateWithLifecycle()
     val videoStatusText by videoGeneratorViewModel.statusText.collectAsStateWithLifecycle()
@@ -195,6 +217,17 @@ fun SalmanStudioApp(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) viewModel.extractAndAddAudioFromVideo(uri)
+    }
+
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val voiceOverMicPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            viewModel.startVoiceOverRecording()
+        } else {
+            viewModel.reportMicPermissionDenied()
+        }
     }
 
     Scaffold(
@@ -278,6 +311,23 @@ fun SalmanStudioApp(
                             onDuplicate = viewModel::duplicateSelectedClip,
                             onDelete = viewModel::deleteSelectedClip,
                             onAddText = viewModel::addTextClip,
+                            onAddSticker = viewModel::addStickerClip,
+                            isRecordingVoiceOver = isRecordingVoiceOver,
+                            onToggleVoiceOverRecord = {
+                                if (isRecordingVoiceOver) {
+                                    viewModel.stopVoiceOverRecording()
+                                } else {
+                                    val granted = ContextCompat.checkSelfPermission(
+                                        context,
+                                        Manifest.permission.RECORD_AUDIO
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                    if (granted) {
+                                        viewModel.startVoiceOverRecording()
+                                    } else {
+                                        voiceOverMicPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    }
+                                }
+                            },
                             onUpdateClip = viewModel::updateSelectedClip,
                             onSetClipSpeed = viewModel::setSelectedClipSpeed,
                             onSetClipDuration = viewModel::setSelectedClipDuration,
@@ -385,6 +435,10 @@ fun SalmanStudioApp(
                                 durationSec = 5f
                             )
                         },
+                        onUseInVideo = { record ->
+                            videoGeneratorViewModel.selectGeneratedImage(record.filePath)
+                            viewModel.openAiVideo()
+                        },
                         onShareImage = personalAiViewModel::shareImage,
                         onDeleteImage = personalAiViewModel::deleteGeneratedImage,
                         onRetry = personalAiViewModel::retryLastImageTask,
@@ -400,6 +454,13 @@ fun SalmanStudioApp(
                         isPreparingImage = videoIsPreparingImage,
                         aspectRatio = videoAspectRatio,
                         durationSec = videoDurationSec,
+                        fastMode = videoFastMode,
+                        autoVoiceEnabled = videoAutoVoice,
+                        dialogueText = videoDialogueText,
+                        selectedVoice = videoSelectedVoice,
+                        voiceLanguage = videoVoiceLanguage,
+                        isPreviewingVoice = videoIsPreviewingVoice,
+                        isPlayingVoicePreview = videoPlayingPreviewId == "voice_preview",
                         isGenerating = videoIsGenerating,
                         elapsedSeconds = videoElapsedSeconds,
                         statusText = videoStatusText,
@@ -414,6 +475,12 @@ fun SalmanStudioApp(
                         onClearInputImage = videoGeneratorViewModel::clearInputImage,
                         onSelectRatio = videoGeneratorViewModel::setAspectRatio,
                         onSelectDuration = videoGeneratorViewModel::setDurationSec,
+                        onToggleFastMode = videoGeneratorViewModel::setFastMode,
+                        onToggleAutoVoice = videoGeneratorViewModel::setAutoVoiceEnabled,
+                        onDialogueChange = videoGeneratorViewModel::setDialogueText,
+                        onSelectVoice = videoGeneratorViewModel::setSelectedVoice,
+                        onSelectVoiceLanguage = videoGeneratorViewModel::setVoiceLanguage,
+                        onPreviewVoice = videoGeneratorViewModel::previewVoice,
                         onGenerate = videoGeneratorViewModel::generateVideo,
                         onCancel = videoGeneratorViewModel::cancelGeneration,
                         onRetry = videoGeneratorViewModel::makeAgain,
@@ -434,8 +501,12 @@ fun SalmanStudioApp(
                         bigModelTestState = bigModelTestState,
                         clodTestState = clodTestState,
                         magicHourTestState = magicHourTestState,
+                        pixabayTestState = pixabayTestState,
+                        freesoundTestState = freesoundTestState,
+                        logoWatermarkEnabled = logoWatermarkEnabled,
                         debugMode = debugMode,
                         attemptLogs = attemptLogs,
+                        onToggleLogoWatermark = personalAiViewModel::setLogoWatermarkEnabled,
                         onToggleDebugMode = personalAiViewModel::setDebugMode,
                         onClearAttemptLogs = personalAiViewModel::clearAttemptLogs,
                         onBack = viewModel::navigateBack,
@@ -452,7 +523,11 @@ fun SalmanStudioApp(
                         onSaveClodKey = personalAiViewModel::saveClodKey,
                         onTestClod = personalAiViewModel::testClodConnection,
                         onSaveMagicHourKey = personalAiViewModel::saveMagicHourKey,
-                        onTestMagicHour = personalAiViewModel::testMagicHourConnection
+                        onTestMagicHour = personalAiViewModel::testMagicHourConnection,
+                        onSavePixabayKey = personalAiViewModel::savePixabayKey,
+                        onTestPixabay = personalAiViewModel::testPixabayConnection,
+                        onSaveFreesoundKey = personalAiViewModel::saveFreesoundKey,
+                        onTestFreesound = personalAiViewModel::testFreesoundConnection
                     )
                 }
             }
@@ -462,9 +537,14 @@ fun SalmanStudioApp(
     if (showAddAudioSheet) {
         AddAudioSheet(
             isExtracting = isAudioExtracting,
+            pixabayApiKey = savedAiKeys.pixabayApiKey,
+            freesoundApiKey = savedAiKeys.freesoundApiKey,
             onDismiss = { showAddAudioSheet = false },
             onPickMyMusic = { audioPickerLauncher.launch("audio/*") },
             onAddSoundEffect = viewModel::addSoundEffectClip,
+            onAddLibraryAudio = { file, title, durSec, vol ->
+                viewModel.addAudioFileClip(file, title, durSec, vol)
+            },
             onPickVideoToExtract = {
                 extractVideoLauncher.launch(
                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)

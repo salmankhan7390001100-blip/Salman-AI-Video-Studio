@@ -1,6 +1,6 @@
 {
-  "name": "Salman AI Studio",
-  "description": "Mobile AI video studio with multi-track timeline editing, Urdu & English captions, effects, branding overlays, and Gemini-powered Auto Edit and Script-to-Video planning.",
+  "name": "Salman AI Video Studio",
+  "description": "Mobile AI video studio with dark purple theme, Urdu/English chat, image generation, fast AI video + Gemini TTS voice, CapCut-style editor, and built-in Sound Library.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

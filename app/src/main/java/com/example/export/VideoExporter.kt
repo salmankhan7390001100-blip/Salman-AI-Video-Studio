@@ -50,6 +50,8 @@ import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.VideoEncoderSettings
 import com.example.R
+import com.example.ai.AiKeyStore
+import com.example.ai.VideoTrimmer
 import com.example.model.ClipAdjustments
 import com.example.model.ClipFitMode
 import com.example.model.ColorFilterPreset
@@ -431,8 +433,16 @@ object VideoExporter {
         val textTracksVisible = project.tracks.filter { it.kind == TrackKind.TEXT && !it.hidden }.map { it.id }.toSet()
         val textClips = compactedClips.filter { it.trackId in textTracksVisible && it.text != null }
 
-        // Pre-render watermark bitmap once (tiny bitmap)
-        val wmBitmap: Bitmap? = if (includeWatermark && project.branding.enabled) {
+        // Pre-render watermark overlay once: Salman AI logo (bottom-right, 70% opacity) when enabled in Settings
+        val useAppLogoWm = includeWatermark && AiKeyStore(context).isLogoWatermarkEnabled()
+        val appLogoOverlay: TextureOverlay? = if (useAppLogoWm) {
+            VideoTrimmer.createLogoBitmapOverlay(
+                context = context,
+                sizePx = (outH * 0.11f).roundToInt().coerceIn(56, 128),
+                alpha = 0.7f
+            )
+        } else null
+        val wmBitmap: Bitmap? = if (includeWatermark && appLogoOverlay == null && project.branding.enabled) {
             renderWatermarkBitmap(context, project, outH)
         } else null
         val wmSettings: StaticOverlaySettings? = if (wmBitmap != null) {
@@ -516,7 +526,9 @@ object VideoExporter {
                     .build()
                 overlays.add(BitmapOverlay.createStaticBitmapOverlay(captionBmp, settings))
             }
-            if (wmBitmap != null && wmSettings != null) {
+            if (appLogoOverlay != null) {
+                overlays.add(appLogoOverlay)
+            } else if (wmBitmap != null && wmSettings != null) {
                 overlays.add(BitmapOverlay.createStaticBitmapOverlay(wmBitmap, wmSettings))
             }
             if (overlays.isNotEmpty()) {

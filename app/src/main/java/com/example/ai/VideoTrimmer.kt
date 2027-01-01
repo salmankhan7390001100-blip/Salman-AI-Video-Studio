@@ -15,15 +15,31 @@ import android.provider.MediaStore
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.core.content.FileProvider
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.Rect
+import android.graphics.RectF
+import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.BitmapOverlay
+import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.Presentation
+import androidx.media3.effect.StaticOverlaySettings
+import androidx.media3.effect.TextureOverlay
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.EditedMediaItemSequence
+import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.Transformer
+import com.example.R
 import com.google.common.collect.ImmutableList
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -304,6 +320,203 @@ object VideoTrimmer {
             } catch (t: Throwable) {
                 Log.w(TAG, "Scene MP4 start failed: ${t.message}")
                 if (cont.isActive) cont.resume(null)
+            }
+        }
+    }
+
+    /**
+     * Verifies via MediaExtractor whether the MP4 actually contains an audio track.
+     */
+    fun hasAudioTrack(file: File): Boolean {
+        if (!file.exists() || file.length() == 0L) return false
+        val extractor = MediaExtractor()
+        return try {
+            extractor.setDataSource(file.absolutePath)
+            for (i in 0 until extractor.trackCount) {
+                val mime = extractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME).orEmpty()
+                if (mime.startsWith("audio/")) return true
+            }
+            false
+        } catch (t: Throwable) {
+            Log.w(TAG, "hasAudioTrack check failed: ${t.message}")
+            false
+        } finally {
+            runCatching { extractor.release() }
+        }
+    }
+
+    /**
+     * Builds a small rounded-square app logo overlay anchored bottom-right at 70% opacity.
+     */
+    @OptIn(UnstableApi::class)
+    fun createLogoBitmapOverlay(context: Context, sizePx: Int = 84, alpha: Float = 0.7f): BitmapOverlay? {
+        return runCatching {
+            val raw = BitmapFactory.decodeResource(context.resources, R.drawable.img_salman_logo_1798800463728)
+                ?: return null
+            val scaled = Bitmap.createScaledBitmap(raw, sizePx, sizePx, true)
+            if (scaled != raw) raw.recycle()
+            val rounded = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(rounded)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+            val rect = Rect(0, 0, sizePx, sizePx)
+            val rectF = RectF(rect)
+            val radius = sizePx * 0.22f
+            canvas.drawRoundRect(rectF, radius, radius, paint)
+            paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
+            canvas.drawBitmap(scaled, rect, rect, paint)
+            scaled.recycle()
+
+            val settings = StaticOverlaySettings.Builder()
+                .setAlphaScale(alpha.coerceIn(0.1f, 1f))
+                .setBackgroundFrameAnchor(0.84f, -0.86f)
+                .setOverlayFrameAnchor(0.5f, -0.5f)
+                .build()
+            BitmapOverlay.createStaticBitmapOverlay(rounded, settings)
+        }.onFailure {
+            Log.w(TAG, "Logo watermark overlay creation failed: ${it.message}")
+        }.getOrNull()
+    }
+
+    /**
+     * Single-pass Media3 Transformer merge:
+     * - Combines [videoFile] + optional [voiceWavFile] + optional bottom-right 70% app logo watermark.
+     * - Trims to [targetDurationSec] exactly.
+     * - If [voiceWavFile] is provided, verifies the final MP4 contains an audio track;
+     *   retries ONCE on failure, and NEVER silently saves a silent video.
+     */
+    @OptIn(UnstableApi::class)
+    suspend fun mergeVoiceAndLogoSinglePass(
+        context: Context,
+        videoFile: File,
+        voiceWavFile: File?,
+        targetDurationSec: Int,
+        addLogoWatermark: Boolean,
+        outputFile: File,
+        onProgress: ((String) -> Unit)? = null
+    ): AiResult<File> = withContext(Dispatchers.IO) {
+        val expectsAudio = voiceWavFile != null && voiceWavFile.exists() && voiceWavFile.length() > 44L
+        if (!expectsAudio && !addLogoWatermark) {
+            return@withContext AiResult.Success(videoFile)
+        }
+
+        val maxAttempts = if (expectsAudio) 2 else 1
+        var lastError = "Merge failed"
+        for (attempt in 1..maxAttempts) {
+            onProgress?.invoke(
+                if (attempt == 1) "Merging voice & watermark..."
+                else "Retrying voice merge (attempt 2)..."
+            )
+            val ok = runSinglePassMergeOnce(
+                context = context,
+                videoFile = videoFile,
+                voiceWavFile = if (expectsAudio) voiceWavFile else null,
+                targetDurationSec = targetDurationSec,
+                addLogoWatermark = addLogoWatermark,
+                outputFile = outputFile
+            )
+            if (ok && outputFile.exists() && outputFile.length() > 0L) {
+                if (!expectsAudio || hasAudioTrack(outputFile)) {
+                    return@withContext AiResult.Success(outputFile)
+                }
+                lastError = "Merged video was missing audio track after attempt $attempt"
+                Log.w(TAG, lastError)
+            } else {
+                lastError = "Media3 single-pass merge failed on attempt $attempt"
+            }
+        }
+        if (expectsAudio) {
+            runCatching { if (outputFile.exists()) outputFile.delete() }
+            AiResult.Error("Voice merge failed: audio track could not be verified. Video was not saved silently ($lastError).")
+        } else {
+            // If only logo overlay failed, return original video cleanly
+            AiResult.Success(videoFile)
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    private suspend fun runSinglePassMergeOnce(
+        context: Context,
+        videoFile: File,
+        voiceWavFile: File?,
+        targetDurationSec: Int,
+        addLogoWatermark: Boolean,
+        outputFile: File
+    ): Boolean = withContext(Dispatchers.Main) {
+        outputFile.parentFile?.mkdirs()
+        runCatching { if (outputFile.exists()) outputFile.delete() }
+        val targetMs = targetDurationSec.coerceIn(3, 10) * 1000L
+
+        suspendCancellableCoroutine { cont ->
+            val videoItem = MediaItem.Builder()
+                .setUri(Uri.fromFile(videoFile))
+                .setClippingConfiguration(
+                    MediaItem.ClippingConfiguration.Builder()
+                        .setStartPositionMs(0L)
+                        .setEndPositionMs(targetMs)
+                        .build()
+                )
+                .build()
+
+            val videoEffects = mutableListOf<Effect>()
+            if (addLogoWatermark) {
+                createLogoBitmapOverlay(context, sizePx = 84, alpha = 0.7f)?.let { overlay ->
+                    val overlays: List<TextureOverlay> = listOf(overlay)
+                    videoEffects.add(OverlayEffect(ImmutableList.copyOf(overlays)))
+                }
+            }
+
+            val editedVideo = EditedMediaItem.Builder(videoItem)
+                .setRemoveAudio(voiceWavFile != null)
+                .setEffects(Effects(emptyList(), videoEffects))
+                .build()
+            val videoSequence = if (voiceWavFile != null) {
+                EditedMediaItemSequence.withVideoFrom(listOf(editedVideo))
+            } else {
+                EditedMediaItemSequence.withAudioAndVideoFrom(listOf(editedVideo))
+            }
+
+            val sequences = mutableListOf(videoSequence)
+            if (voiceWavFile != null && voiceWavFile.exists()) {
+                val audioItem = MediaItem.Builder()
+                    .setUri(Uri.fromFile(voiceWavFile))
+                    .setClippingConfiguration(
+                        MediaItem.ClippingConfiguration.Builder()
+                            .setStartPositionMs(0L)
+                            .setEndPositionMs(targetMs)
+                            .build()
+                    )
+                    .build()
+                val editedAudio = EditedMediaItem.Builder(audioItem)
+                    .setRemoveVideo(true)
+                    .build()
+                sequences.add(EditedMediaItemSequence.withAudioFrom(listOf(editedAudio)))
+            }
+
+            val composition = Composition.Builder(sequences).build()
+            val transformer = Transformer.Builder(context)
+                .setVideoMimeType(MimeTypes.VIDEO_H264)
+                .setAudioMimeType(MimeTypes.AUDIO_AAC)
+                .addListener(object : Transformer.Listener {
+                    override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                        if (cont.isActive) cont.resume(outputFile.exists() && outputFile.length() > 0L)
+                    }
+
+                    override fun onError(
+                        composition: Composition,
+                        exportResult: ExportResult,
+                        exportException: ExportException
+                    ) {
+                        Log.w(TAG, "Single-pass merge error: ${exportException.message}")
+                        if (cont.isActive) cont.resume(false)
+                    }
+                })
+                .build()
+            cont.invokeOnCancellation { runCatching { transformer.cancel() } }
+            try {
+                transformer.start(composition, outputFile.absolutePath)
+            } catch (t: Throwable) {
+                Log.w(TAG, "Single-pass merge start failed: ${t.message}")
+                if (cont.isActive) cont.resume(false)
             }
         }
     }

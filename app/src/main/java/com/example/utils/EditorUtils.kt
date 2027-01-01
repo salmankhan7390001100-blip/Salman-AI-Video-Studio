@@ -191,6 +191,29 @@ fun buildComposeColorFilter(filter: ColorFilterPreset, adj: ClipAdjustments): Co
     // Base filter matrix
     when (filter) {
         ColorFilterPreset.NONE -> Unit
+        ColorFilterPreset.BRIGHT -> {
+            val bright = ColorMatrix(
+                floatArrayOf(
+                    1.12f, 0f, 0f, 0f, 22f,
+                    0f, 1.12f, 0f, 0f, 22f,
+                    0f, 0f, 1.12f, 0f, 22f,
+                    0f, 0f, 0f, 1f, 0f
+                )
+            )
+            matrix.timesAssign(bright)
+        }
+        ColorFilterPreset.CARTOON -> {
+            matrix.setToSaturation(1.75f)
+            val pop = ColorMatrix(
+                floatArrayOf(
+                    1.24f, 0f, 0f, 0f, -14f,
+                    0f, 1.24f, 0f, 0f, -14f,
+                    0f, 0f, 1.24f, 0f, -14f,
+                    0f, 0f, 0f, 1f, 0f
+                )
+            )
+            matrix.timesAssign(pop)
+        }
         ColorFilterPreset.VIVID -> matrix.setToSaturation(1.45f)
         ColorFilterPreset.WARM -> {
             val warm = ColorMatrix(
@@ -267,6 +290,29 @@ fun buildAndroidColorFilter(filter: ColorFilterPreset, adj: ClipAdjustments): an
     val cm = android.graphics.ColorMatrix()
     when (filter) {
         ColorFilterPreset.NONE -> Unit
+        ColorFilterPreset.BRIGHT -> cm.postConcat(
+            android.graphics.ColorMatrix(
+                floatArrayOf(
+                    1.12f, 0f, 0f, 0f, 22f,
+                    0f, 1.12f, 0f, 0f, 22f,
+                    0f, 0f, 1.12f, 0f, 22f,
+                    0f, 0f, 0f, 1f, 0f
+                )
+            )
+        )
+        ColorFilterPreset.CARTOON -> {
+            cm.setSaturation(1.75f)
+            cm.postConcat(
+                android.graphics.ColorMatrix(
+                    floatArrayOf(
+                        1.24f, 0f, 0f, 0f, -14f,
+                        0f, 1.24f, 0f, 0f, -14f,
+                        0f, 0f, 1.24f, 0f, -14f,
+                        0f, 0f, 0f, 1f, 0f
+                    )
+                )
+            )
+        }
         ColorFilterPreset.VIVID -> cm.setSaturation(1.45f)
         ColorFilterPreset.WARM -> cm.postConcat(
             android.graphics.ColorMatrix(

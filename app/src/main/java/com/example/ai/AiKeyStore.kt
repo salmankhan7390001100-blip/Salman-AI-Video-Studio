@@ -22,7 +22,9 @@ data class SavedAiKeys(
     val agnesApiKey: String = "",
     val bigModelApiKey: String = "",
     val clodApiKey: String = "",
-    val magicHourApiKey: String = ""
+    val magicHourApiKey: String = "",
+    val pixabayApiKey: String = "",
+    val freesoundApiKey: String = ""
 ) {
     val hasGeminiKey: Boolean get() = geminiApiKey.isNotBlank()
     val hasCloudflareKeys: Boolean get() = cloudflareAccountId.isNotBlank() && cloudflareApiToken.isNotBlank()
@@ -31,6 +33,8 @@ data class SavedAiKeys(
     val hasBigModelKey: Boolean get() = bigModelApiKey.isNotBlank()
     val hasClodKey: Boolean get() = clodApiKey.isNotBlank()
     val hasMagicHourKey: Boolean get() = magicHourApiKey.isNotBlank()
+    val hasPixabayKey: Boolean get() = pixabayApiKey.isNotBlank()
+    val hasFreesoundKey: Boolean get() = freesoundApiKey.isNotBlank()
 }
 
 class AiKeyStore(context: Context) {
@@ -46,7 +50,9 @@ class AiKeyStore(context: Context) {
         agnesApiKey = readSecret(KEY_AGNES),
         bigModelApiKey = readSecret(KEY_BIGMODEL),
         clodApiKey = readSecret(KEY_CLOD),
-        magicHourApiKey = readSecret(KEY_MAGIC_HOUR)
+        magicHourApiKey = readSecret(KEY_MAGIC_HOUR),
+        pixabayApiKey = readSecret(KEY_PIXABAY),
+        freesoundApiKey = readSecret(KEY_FREESOUND)
     )
 
     fun saveGeminiKey(apiKey: String): Boolean =
@@ -72,6 +78,12 @@ class AiKeyStore(context: Context) {
 
     fun saveMagicHourKey(apiKey: String): Boolean =
         writeSecret(KEY_MAGIC_HOUR, apiKey.trim())
+
+    fun savePixabayKey(apiKey: String): Boolean =
+        writeSecret(KEY_PIXABAY, apiKey.trim())
+
+    fun saveFreesoundKey(apiKey: String): Boolean =
+        writeSecret(KEY_FREESOUND, apiKey.trim())
 
     fun clearGeminiKey() {
         prefs.edit().remove(KEY_GEMINI).apply()
@@ -124,6 +136,12 @@ class AiKeyStore(context: Context) {
 
     fun setDebugModeEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_DEBUG_MODE, enabled).apply()
+    }
+
+    fun isLogoWatermarkEnabled(): Boolean = prefs.getBoolean(KEY_LOGO_WATERMARK, true)
+
+    fun setLogoWatermarkEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_LOGO_WATERMARK, enabled).apply()
     }
 
     private fun writeSecret(prefKey: String, value: String): Boolean {
@@ -190,10 +208,13 @@ class AiKeyStore(context: Context) {
         private const val KEY_BIGMODEL = "enc_bigmodel_api_key"
         private const val KEY_CLOD = "enc_clod_api_key"
         private const val KEY_MAGIC_HOUR = "enc_magic_hour_api_key"
+        private const val KEY_PIXABAY = "enc_pixabay_api_key"
+        private const val KEY_FREESOUND = "enc_freesound_api_key"
         private const val KEY_CLOD_DAY = "internal_v2_day"
         private const val KEY_CLOD_DAY_COUNT = "internal_v2_day_count"
         const val CLOD_FREE_DAILY_LIMIT = 5
         private const val KEY_DEBUG_MODE = "debug_mode_enabled"
+        private const val KEY_LOGO_WATERMARK = "logo_watermark_enabled"
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val KEY_ALIAS = "salman_ai_keys_aes_v1"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"

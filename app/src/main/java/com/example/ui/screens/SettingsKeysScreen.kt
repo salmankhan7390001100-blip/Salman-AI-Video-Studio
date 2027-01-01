@@ -92,6 +92,8 @@ private const val AGNES_API_KEYS_URL = "https://platform.agnes-ai.com/settings/a
 private const val BIGMODEL_API_KEYS_URL = "https://open.bigmodel.cn/usercenter/apikeys"
 private const val CLOD_API_KEYS_URL = "https://app.clod.io"
 private const val MAGIC_HOUR_API_KEYS_URL = "https://magichour.ai/developer"
+private const val PIXABAY_API_KEYS_URL = "https://pixabay.com/api/docs/"
+private const val FREESOUND_API_KEYS_URL = "https://freesound.org/apiv2/apply/"
 private const val API_KEY_THREE_STEPS = "1. Sign in  2. Create API Key  3. Copy and paste it here, then Save and Test"
 
 @Composable
@@ -104,8 +106,12 @@ fun SettingsKeysScreen(
     bigModelTestState: ConnectionTestState = ConnectionTestState.Idle,
     clodTestState: ConnectionTestState = ConnectionTestState.Idle,
     magicHourTestState: ConnectionTestState = ConnectionTestState.Idle,
+    pixabayTestState: ConnectionTestState = ConnectionTestState.Idle,
+    freesoundTestState: ConnectionTestState = ConnectionTestState.Idle,
+    logoWatermarkEnabled: Boolean = true,
     debugMode: Boolean = false,
     attemptLogs: List<AiAttemptLog> = emptyList(),
+    onToggleLogoWatermark: (Boolean) -> Unit = {},
     onToggleDebugMode: (Boolean) -> Unit = {},
     onClearAttemptLogs: () -> Unit = {},
     onBack: () -> Unit,
@@ -122,7 +128,11 @@ fun SettingsKeysScreen(
     onSaveClodKey: (String) -> Unit = {},
     onTestClod: (String) -> Unit = {},
     onSaveMagicHourKey: (String) -> Unit = {},
-    onTestMagicHour: (String) -> Unit = {}
+    onTestMagicHour: (String) -> Unit = {},
+    onSavePixabayKey: (String) -> Unit = {},
+    onTestPixabay: (String) -> Unit = {},
+    onSaveFreesoundKey: (String) -> Unit = {},
+    onTestFreesound: (String) -> Unit = {}
 ) {
     BackHandler { onBack() }
 
@@ -135,6 +145,8 @@ fun SettingsKeysScreen(
     var bigModelDraft by remember { mutableStateOf(savedKeys.bigModelApiKey) }
     var clodDraft by remember { mutableStateOf(savedKeys.clodApiKey) }
     var magicHourDraft by remember { mutableStateOf(savedKeys.magicHourApiKey) }
+    var pixabayDraft by remember { mutableStateOf(savedKeys.pixabayApiKey) }
+    var freesoundDraft by remember { mutableStateOf(savedKeys.freesoundApiKey) }
     var showGeminiKey by remember { mutableStateOf(false) }
     var showCfToken by remember { mutableStateOf(false) }
     var showGroqKey by remember { mutableStateOf(false) }
@@ -142,6 +154,8 @@ fun SettingsKeysScreen(
     var showBigModelKey by remember { mutableStateOf(false) }
     var showClodKey by remember { mutableStateOf(false) }
     var showMagicHourKey by remember { mutableStateOf(false) }
+    var showPixabayKey by remember { mutableStateOf(false) }
+    var showFreesoundKey by remember { mutableStateOf(false) }
 
     LaunchedEffect(savedKeys.geminiApiKey) {
         if (geminiDraft.isEmpty() && savedKeys.geminiApiKey.isNotEmpty()) {
@@ -179,6 +193,16 @@ fun SettingsKeysScreen(
     LaunchedEffect(savedKeys.magicHourApiKey) {
         if (magicHourDraft.isEmpty() && savedKeys.magicHourApiKey.isNotEmpty()) {
             magicHourDraft = savedKeys.magicHourApiKey
+        }
+    }
+    LaunchedEffect(savedKeys.pixabayApiKey) {
+        if (pixabayDraft.isEmpty() && savedKeys.pixabayApiKey.isNotEmpty()) {
+            pixabayDraft = savedKeys.pixabayApiKey
+        }
+    }
+    LaunchedEffect(savedKeys.freesoundApiKey) {
+        if (freesoundDraft.isEmpty() && savedKeys.freesoundApiKey.isNotEmpty()) {
+            freesoundDraft = savedKeys.freesoundApiKey
         }
     }
 
@@ -696,8 +720,8 @@ fun SettingsKeysScreen(
             item {
                 VideoKeyCard(
                     title = "Magic Hour API Key",
-                    subtitle = "Free-tier fallback video provider (ltx-2.5)",
-                    badgeText = "Free credits / paid plan for best models",
+                    subtitle = "Removed from auto generation (free tier adds watermark)",
+                    badgeText = "Has Logo",
                     badgeIsFree = false,
                     label = "Paste Magic Hour API Key",
                     draft = magicHourDraft,
@@ -711,6 +735,82 @@ fun SettingsKeysScreen(
                     stepsText = API_KEY_THREE_STEPS,
                     tagPrefix = "magichour"
                 )
+            }
+
+            // Section 5: Sound Library Free API Keys (Pixabay + Freesound)
+            item {
+                VideoKeyCard(
+                    title = "Pixabay API Key (Music & SFX)",
+                    subtitle = "Optional free key for Sound Library search inside Editor",
+                    badgeText = "FREE",
+                    badgeIsFree = true,
+                    label = "Paste Pixabay API Key",
+                    draft = pixabayDraft,
+                    onDraftChange = { pixabayDraft = it },
+                    visible = showPixabayKey,
+                    onToggleVisible = { showPixabayKey = !showPixabayKey },
+                    testState = pixabayTestState,
+                    onSave = { onSavePixabayKey(pixabayDraft) },
+                    onTest = { onTestPixabay(pixabayDraft) },
+                    onGetFreeKey = { openExternalUrl(PIXABAY_API_KEYS_URL) },
+                    stepsText = API_KEY_THREE_STEPS,
+                    tagPrefix = "pixabay"
+                )
+            }
+
+            item {
+                VideoKeyCard(
+                    title = "Freesound API Key (Sound Effects)",
+                    subtitle = "Optional free key for cartoon, nature & kids sound effects",
+                    badgeText = "FREE",
+                    badgeIsFree = true,
+                    label = "Paste Freesound API Key",
+                    draft = freesoundDraft,
+                    onDraftChange = { freesoundDraft = it },
+                    visible = showFreesoundKey,
+                    onToggleVisible = { showFreesoundKey = !showFreesoundKey },
+                    testState = freesoundTestState,
+                    onSave = { onSaveFreesoundKey(freesoundDraft) },
+                    onTest = { onTestFreesound(freesoundDraft) },
+                    onGetFreeKey = { openExternalUrl(FREESOUND_API_KEYS_URL) },
+                    stepsText = API_KEY_THREE_STEPS,
+                    tagPrefix = "freesound"
+                )
+            }
+
+            // App Logo Watermark toggle (70% bottom-right)
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(StudioPanel)
+                        .border(1.dp, StudioBorder, RoundedCornerShape(18.dp))
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "App Logo Watermark (لوگو)",
+                            fontFamily = SpaceGroteskFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp,
+                            color = StudioTextPrimary
+                        )
+                        Text(
+                            text = "Adds small Salman AI logo bottom-right at 70% opacity on generated & exported videos.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = StudioTextSecondary
+                        )
+                    }
+                    Switch(
+                        checked = logoWatermarkEnabled,
+                        onCheckedChange = onToggleLogoWatermark,
+                        colors = SwitchDefaults.colors(checkedThumbColor = StudioNeon),
+                        modifier = Modifier.testTag("settings_logo_watermark_switch")
+                    )
+                }
             }
 
             // Debug Mode toggle (off by default)

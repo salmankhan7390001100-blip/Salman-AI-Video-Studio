@@ -39,15 +39,38 @@ class VideoGeneratorUnitTest {
 
     @Test
     fun providerOrderIsAgnesBigModelClodMagicHour() {
+        val order = SharedVideoService.providerOrder()
         assertEquals(
             listOf(
                 VideoProviderId.AGNES,
                 VideoProviderId.BIGMODEL,
-                VideoProviderId.CLOD,
-                VideoProviderId.MAGIC_HOUR
+                VideoProviderId.CLOD
             ),
-            SharedVideoService.providerOrder()
+            order
         )
+        assertFalse("Magic Hour must be excluded from auto generation (Has Logo)", order.contains(VideoProviderId.MAGIC_HOUR))
+    }
+
+    @Test
+    fun geminiTtsSupportsAllSevenVoicesDialogueParsingAndWavHeader() {
+        val voiceNames = com.example.ai.StudioVoice.entries.map { it.voiceName }
+        assertEquals(
+            listOf("Aoede", "Charon", "Puck", "Kore", "Fenrir", "Leda", "Orus"),
+            voiceNames
+        )
+        val parsed = com.example.ai.GeminiTtsClient.parseDialogueLines(
+            "Rabbit: Salam dost!\nCat: Kya haal hai?\nElephant: Sab theek!",
+            com.example.ai.StudioVoice.AOEDE
+        )
+        assertEquals(3, parsed.size)
+        assertEquals(com.example.ai.StudioVoice.PUCK, parsed[0].voice)
+        assertEquals(com.example.ai.StudioVoice.KORE, parsed[1].voice)
+        assertEquals(com.example.ai.StudioVoice.FENRIR, parsed[2].voice)
+
+        val wav = com.example.ai.GeminiTtsClient.wrapPcmAsWav(ByteArray(100))
+        assertEquals(144, wav.size)
+        assertEquals("RIFF", String(wav.copyOfRange(0, 4), Charsets.US_ASCII))
+        assertEquals("WAVE", String(wav.copyOfRange(8, 12), Charsets.US_ASCII))
     }
 
     @Test

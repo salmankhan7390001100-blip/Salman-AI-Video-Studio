@@ -33,7 +33,9 @@ import androidx.compose.material.icons.rounded.CropRotate
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Diamond
 import androidx.compose.material.icons.rounded.Flip
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VideoLibrary
@@ -95,6 +97,9 @@ fun InspectorDock(
     onDuplicate: () -> Unit,
     onDelete: () -> Unit,
     onAddText: (String, Boolean) -> Unit,
+    onAddSticker: (String) -> Unit,
+    isRecordingVoiceOver: Boolean,
+    onToggleVoiceOverRecord: () -> Unit,
     onUpdateClip: (Boolean, (TimelineClip) -> TimelineClip) -> Unit,
     onSetClipSpeed: (Float) -> Unit,
     onSetClipDuration: (Float) -> Unit,
@@ -115,15 +120,17 @@ fun InspectorDock(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(124.dp)
+                .height(148.dp)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 12.dp, vertical = 8.dp)
         ) {
             when (activeTab) {
                 EditorToolTab.MEDIA -> MediaInspector(
                     assets = project.mediaAssets,
+                    isRecordingVoiceOver = isRecordingVoiceOver,
                     onImportVisual = onImportVisual,
                     onImportAudio = onImportAudio,
+                    onToggleVoiceOverRecord = onToggleVoiceOverRecord,
                     onAddDemoScene = onAddDemoScene,
                     onAppendAsset = onAppendAsset
                 )
@@ -141,6 +148,7 @@ fun InspectorDock(
                 EditorToolTab.TEXT -> TextInspector(
                     clip = selectedClip,
                     onAddText = onAddText,
+                    onAddSticker = onAddSticker,
                     onUpdateClip = onUpdateClip
                 )
                 EditorToolTab.FX -> FxInspector(
@@ -220,15 +228,24 @@ fun InspectorDock(
 @Composable
 private fun MediaInspector(
     assets: List<MediaAsset>,
+    isRecordingVoiceOver: Boolean,
     onImportVisual: () -> Unit,
     onImportAudio: () -> Unit,
+    onToggleVoiceOverRecord: () -> Unit,
     onAddDemoScene: (Boolean) -> Unit,
     onAppendAsset: (MediaAsset) -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            DockActionCard("Photo / Video", Icons.Rounded.AddPhotoAlternate, StudioNeon, onImportVisual, Modifier.weight(1f))
-            DockActionCard("Add Audio", Icons.Rounded.AudioFile, TrackAudioColor, onImportAudio, Modifier.weight(1f))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            DockActionCard("Photo/Video", Icons.Rounded.AddPhotoAlternate, StudioNeon, onImportVisual, Modifier.weight(1f))
+            DockActionCard("Sound", Icons.Rounded.AudioFile, TrackAudioColor, onImportAudio, Modifier.weight(1f))
+            DockActionCard(
+                if (isRecordingVoiceOver) "Stop VO" else "Voice Over",
+                if (isRecordingVoiceOver) Icons.Rounded.Stop else Icons.Rounded.Mic,
+                if (isRecordingVoiceOver) StudioError else StudioAccent,
+                onToggleVoiceOverRecord,
+                Modifier.weight(1f)
+            )
         }
         Text("Quick Studio Scenes & Project Bin", style = MaterialTheme.typography.bodySmall, color = StudioTextMuted)
         Row(
@@ -365,10 +382,25 @@ private fun EditInspector(
                 onValueChange = { v -> onUpdateClip(false) { it.copy(fadeOut = v) } }
             )
         }
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Speed:", style = MaterialTheme.typography.bodySmall, color = StudioTextMuted)
+            listOf(0.5f, 1.0f, 1.5f, 2.0f).forEach { spd ->
+                StudioChip(
+                    label = if (spd == 1.0f) "1x" else "${spd}x",
+                    selected = kotlin.math.abs(clip.speed - spd) < 0.05f,
+                    onClick = { onSetClipSpeed(spd) },
+                    accent = StudioNeon
+                )
+            }
+        }
         StudioSliderRow(
             label = "Speed",
             value = clip.speed,
-            valueRange = 0.25f..3f,
+            valueRange = 0.5f..2.0f,
             valueText = "${"%.2f".format(clip.speed)}x",
             onValueChange = onSetClipSpeed
         )
@@ -386,15 +418,77 @@ private fun EditInspector(
 private fun TextInspector(
     clip: TimelineClip?,
     onAddText: (String, Boolean) -> Unit,
+    onAddSticker: (String) -> Unit,
     onUpdateClip: (Boolean, (TimelineClip) -> TimelineClip) -> Unit
 ) {
+    val quickStickers = listOf("🔥", "✨", "❤️", "😂", "🎬", "⭐", "👍", "🎉", "🌙", "🎵", "💯", "😍")
+    val colorSwatches = listOf(
+        0xFFFFFFFFL to "White",
+        0xFFFACC15L to "Yellow",
+        0xFF38BDF8L to "Cyan",
+        0xFFA855F7L to "Purple",
+        0xFFEC4899L to "Pink",
+        0xFF22C55EL to "Green",
+        0xFFEF4444L to "Red",
+        0xFF000000L to "Black"
+    )
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             DockActionCard("+ English Title", Icons.Rounded.Add, TrackTextColor, { onAddText("SALMAN AI STUDIO", false) }, Modifier.weight(1f))
             DockActionCard("+ اردو کیپشن", Icons.Rounded.TextFields, StudioNeon, { onAddText("نئی ویڈیو کے لیے بہترین کیپشن", true) }, Modifier.weight(1f))
         }
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Stickers:", style = MaterialTheme.typography.bodySmall, color = StudioTextMuted)
+            quickStickers.forEach { emoji ->
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(StudioSurface)
+                        .border(1.dp, StudioBorder, RoundedCornerShape(10.dp))
+                        .clickable { onAddSticker(emoji) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(emoji, fontSize = 20.sp)
+                }
+            }
+        }
         val textCfg = clip?.takeIf { it.kind == TrackKind.TEXT }?.text
         if (textCfg != null) {
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Color:", style = MaterialTheme.typography.bodySmall, color = StudioTextMuted)
+                colorSwatches.forEach { (hex, label) ->
+                    val selected = textCfg.colorHex == hex
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .border(
+                                width = if (selected) 2.dp else 1.dp,
+                                color = if (selected) StudioNeon else StudioBorder,
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            .clickable { onUpdateClip(true) { it.copy(text = textCfg.copy(colorHex = hex)) } },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color(hex))
+                                .border(0.5.dp, Color.White.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
+                        )
+                    }
+                }
+            }
             OutlinedTextField(
                 value = textCfg.content,
                 onValueChange = { newText ->

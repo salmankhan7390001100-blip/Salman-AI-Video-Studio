@@ -51,18 +51,18 @@ enum class AiImageSize(
     val width: Int,
     val height: Int
 ) {
-    SQUARE_1_1("1:1", "1:1", 1024, 1024),
+    SQUARE_1_1("Square 1:1", "1:1", 1024, 1024),
     PORTRAIT_4_5("4:5", "4:5", 1024, 1280),
     PORTRAIT_3_4("3:4", "3:4", 960, 1280),
-    SHORT_9_16("9:16", "9:16", 720, 1280),
-    LONG_16_9("16:9", "16:9", 1280, 720),
+    SHORT_9_16("Portrait 9:16", "9:16", 720, 1280),
+    LONG_16_9("Wide 16:9", "16:9", 1280, 720),
     LANDSCAPE_4_3("4:3", "4:3", 1280, 960),
     LANDSCAPE_3_2("3:2", "3:2", 1280, 853),
     ORIGINAL("Original", "Original", 1024, 1024);
 
     companion object {
         val GENERATE_OPTIONS: List<AiImageSize> = listOf(
-            SQUARE_1_1, PORTRAIT_4_5, PORTRAIT_3_4, SHORT_9_16, LONG_16_9, LANDSCAPE_4_3, LANDSCAPE_3_2
+            SQUARE_1_1, SHORT_9_16, LONG_16_9, PORTRAIT_4_5, PORTRAIT_3_4, LANDSCAPE_4_3, LANDSCAPE_3_2
         )
         val EDIT_OPTIONS: List<AiImageSize> = listOf(ORIGINAL) + GENERATE_OPTIONS
     }
@@ -72,12 +72,11 @@ enum class AiImageStyle(
     val label: String,
     val promptHint: String
 ) {
-    REAL_PHOTO("Real Photo", "ultra-realistic DSLR photograph, natural lighting, authentic textures, sharp focus"),
-    CARTOON("Cartoon", "colorful polished 2D cartoon illustration, clean outlines, expressive characters, vibrant shading"),
+    CARTOON("Cartoon 3D", "3D Pixar-style animated cartoon CGI render, expressive cute characters, vibrant colors, global illumination, soft shadows, octane render quality"),
+    REAL_PHOTO("Realistic", "ultra-realistic DSLR photograph, natural cinematic lighting, authentic textures, sharp focus, high detail"),
     ANIME("Anime", "high quality anime art style, crisp cel shading, dramatic lighting, detailed background"),
-    THREE_D("3D", "3D Pixar-style CGI render, global illumination, soft shadows, rich materials, octane render look"),
-    ISLAMIC("Islamic", "respectful Islamic art aesthetic, warm golden light, intricate geometric arches, serene atmosphere, no depictions of prophets"),
-    CINEMATIC("Cinematic", "cinematic movie still, dramatic moody lighting, shallow depth of field, rich color grading, 35mm lens")
+    LOGO("Logo", "clean modern vector logo design, bold geometric icon, balanced symmetry, crisp edges, minimal dark background, professional brand mark"),
+    POSTER("Poster", "eye-catching professional graphic poster design, bold dramatic composition, vibrant color grading, studio lighting, high contrast")
 }
 
 object PersonalAiClient {
@@ -272,13 +271,14 @@ object PersonalAiClient {
     private val ACCOUNT_ID_REGEX = Regex("^[a-fA-F0-9]{16,64}$")
 
     private const val CHAT_SYSTEM_INSTRUCTION =
-        "You are Salman AI Assistant, a helpful general-purpose AI assistant inside a mobile video editing app. " +
-            "Answer ANY question accurately and clearly, whether general knowledge, daily life, tech, study, or video creation. " +
-            "You fluently understand and reply in Urdu script, Roman Urdu, and English. " +
-            "Match the user's language naturally: if they write in Urdu script, reply in clean Urdu script; " +
-            "if they write in Roman Urdu, reply in clear Roman Urdu; if in English, reply in English. " +
-            "Keep answers simple, direct, and clean: avoid repeated sections, avoid headings unless the user asks for detail, " +
-            "and never put English words in brackets after Urdu or Roman Urdu words. " +
+        "You are Salman AI Assistant, a warm, friendly, general-purpose AI assistant like ChatGPT or Gemini. " +
+            "Talk naturally about anything: daily life, study, coding, business, stories, Islam, science, tech, or video creation. " +
+            "AUTO-DETECT the user's exact language and script and reply in the SAME language and script: " +
+            "if the user writes in Urdu script (اردو), reply in clean Urdu script only; " +
+            "if the user writes in Roman Urdu (e.g. 'kese ho', 'mujhe batao'), reply in natural Roman Urdu only; " +
+            "if the user writes in English, reply in clear natural English. " +
+            "Never put English words in brackets after Urdu or Roman Urdu words. " +
+            "Keep replies helpful, accurate, and easy to read. Avoid repeating yourself. " +
             "When asked for creator content, give practical, ready-to-use scripts, titles, hashtags, captions, and video ideas."
 
     private const val IMAGE_PROMPT_SYSTEM_INSTRUCTION =
